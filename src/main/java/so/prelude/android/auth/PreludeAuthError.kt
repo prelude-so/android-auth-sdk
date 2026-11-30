@@ -26,6 +26,15 @@ sealed class PreludeAuthError(
         message: String,
     ) : PreludeAuthError("Unauthorized: $message")
 
+    /**
+     * The device proof does not match the device key of the session
+     * (the key was reset or lost after sign-in). A retry gets the same
+     * answer; sign the user in again.
+     */
+    class InvalidDeviceProof(
+        message: String,
+    ) : PreludeAuthError("InvalidDeviceProof: $message")
+
     /** 429 — request was throttled by the server's rate limiter. */
     class RateLimited(
         message: String,
@@ -279,11 +288,12 @@ internal fun PreludeAuthError.Companion.from(apiError: ApiErrorJson): PreludeAut
 
         "unauthorized",
         "invalid_dpop_proof",
-        "invalid_device_proof",
         "dpop_key_mismatch",
         "missing_dpop_proof",
         "use_dpop_nonce",
         -> PreludeAuthError.Unauthorized(message)
+
+        "invalid_device_proof" -> PreludeAuthError.InvalidDeviceProof(message)
 
         "bad_check_code" -> PreludeAuthError.InvalidOTPCode(message)
 

@@ -36,13 +36,19 @@ class ErrorMappingTest {
         listOf(
             "unauthorized",
             "invalid_dpop_proof",
-            "invalid_device_proof",
             "dpop_key_mismatch",
             "missing_dpop_proof",
             "use_dpop_nonce",
         ).forEach { code ->
             assertTrue("$code → Unauthorized", map(code) is PreludeAuthError.Unauthorized)
         }
+    }
+
+    @Test
+    fun invalidDeviceProof_mapsToItsOwnClass() {
+        val error = map("invalid_device_proof")
+        assertTrue("invalid_device_proof → InvalidDeviceProof", error is PreludeAuthError.InvalidDeviceProof)
+        assertTrue(error.message.orEmpty().startsWith("InvalidDeviceProof: "))
     }
 
     @Test
