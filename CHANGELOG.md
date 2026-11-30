@@ -4,6 +4,19 @@ Notable changes to the Prelude Android Auth SDK (`so.prelude.android:auth-sdk`).
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.10.1] - 2026-11-29
+
+### Added
+- `PreludeAuthError.InvalidDeviceProof` for the server code
+  `invalid_device_proof`. Step-up returns it when the device proof does
+  not match the device key of the session, for example after
+  `resetDeviceKey()`. Sign the user in again. Before, this code was
+  `Unauthorized`.
+
+### Changed
+- Source-breaking for Kotlin code that uses an exhaustive `when` over
+  `PreludeAuthError`: add the new branch or an `else`.
+
 ## [0.10.0] - 2026-11-27
 
 ### Added
