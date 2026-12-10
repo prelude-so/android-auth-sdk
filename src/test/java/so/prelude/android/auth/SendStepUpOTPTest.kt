@@ -11,8 +11,8 @@ import so.prelude.android.auth.http.HttpHeader
 
 /**
  * Caller-driven OTP delivery: [sendStepUpOTP] fires `POST /otp`
- * for an in-flight step-up challenge. The SDK no longer auto-
- * delivers from `requestStepUp` / `submitStepUpOTP`.
+ * for an in-flight step-up challenge; `requestStepUp` /
+ * `submitStepUpOTP` do not.
  */
 class SendStepUpOTPTest {
     @Test

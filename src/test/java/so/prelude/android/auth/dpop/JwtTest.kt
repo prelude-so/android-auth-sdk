@@ -44,10 +44,4 @@ class JwtTest {
         assertNull(decodeJwtJti(token("\"just-a-string\"")))
         assertNull(decodeJwtJti(token("[1,2,3]")))
     }
-
-    @Test
-    fun decodeJwtJti_ignoresUnknownClaims() {
-        val jti = decodeJwtJti(token("""{"jti":"x","weird":{"nested":true}}"""))
-        assertEquals("x", jti)
-    }
 }

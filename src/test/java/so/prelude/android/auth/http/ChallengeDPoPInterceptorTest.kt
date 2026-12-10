@@ -175,9 +175,7 @@ class ChallengeDPoPInterceptorTest {
         }
 
     /**
-     * Regression: same host:port override path that broke
-     * [DPoPInterceptor]. The challenge interceptor uses the same
-     * helper, so the fix is shared but worth pinning here too.
+     * The `host:port` override must not throw (same helper as [DPoPInterceptor]).
      */
     @Test
     fun hostOverride_withPort_doesNotThrow() =

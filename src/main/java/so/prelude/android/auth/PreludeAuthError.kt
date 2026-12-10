@@ -97,11 +97,9 @@ sealed class PreludeAuthError(
     /**
      * Request timed out before the server responded.
      *
-     * Declared as a regular `class` — not `data object` — so each
-     * `throw` creates a fresh instance and `fillInStackTrace` runs at
-     * the throw site. A shared singleton would carry whichever stack
-     * trace got captured at class-init, and accumulate suppressed
-     * exceptions across unrelated callers.
+     * A regular `class`, not `data object`: each `throw` needs a fresh
+     * instance so the stack trace is the throw site's and suppressed
+     * exceptions do not accumulate across callers.
      */
     class Timeout : PreludeAuthError("Timeout")
 

@@ -8,14 +8,11 @@ private const val PREFS_FILE = "so.prelude.auth.dpop-clock-skew"
 /**
  * Per-domain DPoP clock-skew storage.
  *
- * Skew is `serverTime - localTime` in milliseconds. Persisted to
- * app-private [SharedPreferences] so the corrected `iat` survives
- * a process restart — the device clock is unlikely to have
- * re-synced in the meantime, and a stale entry self-heals through
- * the next `invalid_dpop_proof` round trip.
+ * Skew is `serverTime - localTime` in milliseconds, persisted so the corrected
+ * `iat` survives a restart; a stale entry self-heals through the next
+ * `invalid_dpop_proof` round trip.
  *
- * Same SharedPreferences semantics as [DPoPNonceStore]: per-key
- * atomic writes, no locking, last-write-wins.
+ * Same SharedPreferences semantics as [DPoPNonceStore].
  */
 internal class DPoPClockSkewStore(
     context: Context,

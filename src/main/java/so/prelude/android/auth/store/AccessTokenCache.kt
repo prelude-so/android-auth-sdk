@@ -15,21 +15,13 @@ private val cacheJson = Json { ignoreUnknownKeys = true }
  *
  * Storage-before-memory ordering invariants:
  *
- *   - [set], [invalidate], and [clear] all advance persistent storage
- *     **before** mutating the in-memory map. A failing storage write
- *     leaves both sides at their pre-call state, so [hydrate] on a
- *     subsequent cold start cannot resurrect a row that disagrees
- *     with what the running cache claims to hold.
+ *   - [set], [invalidate], and [clear] advance persistent storage **before**
+ *     mutating the in-memory map. A failing storage write leaves both sides at
+ *     their pre-call state, so [hydrate] on a cold start cannot resurrect a
+ *     row that disagrees with the running cache.
  *
- *   - The internal lock is held across the paired persistent +
- *     in-memory mutation, so concurrent callers can't observe a
- *     half-applied transition.
- *
- * @param clock seconds-since-epoch source. Tests inject a pinned value;
- *   production passes `Instant::now` (the default).
- * @param storage persistent backend. Production wires in
- *   [SharedPreferencesAccessTokenStorage]; tests wire an in-memory
- *   double (or a failure-injecting wrapper).
+ *   - The internal lock is held across the paired mutation, so concurrent
+ *     callers can't observe a half-applied transition.
  */
 internal class AccessTokenCache(
     private val clock: () -> Instant = Instant::now,
@@ -74,9 +66,7 @@ internal class AccessTokenCache(
         }
 
     /**
-     * Persist a new entry. Storage write comes **before** the
-     * in-memory update — a failing storage write leaves both sides at
-     * their pre-call state.
+     * Persist a new entry. Storage write comes **before** the in-memory update.
      */
     fun set(
         domain: String,
@@ -87,17 +77,12 @@ internal class AccessTokenCache(
     }
 
     /**
-     * Mark the entry expired without removing it — still retrievable
-     * via [getWithoutExpirationCheck] so the client can render profile
-     * data while refresh runs. Implemented by setting
-     * `expiresAt = now - 1`.
+     * Mark the entry expired (`expiresAt = now - 1`) without removing it, so
+     * [getWithoutExpirationCheck] still returns it while a refresh runs.
      *
-     * Storage before memory: if the storage write fails, the in-memory
-     * snapshot keeps its original [AccessTokenEntry.expiresAt] instead
-     * of silently downgrading while persistent storage still holds a
-     * valid row. Without this ordering, a storage failure would let
-     * the "invalidated" token be resurrected by [hydrate] on the next
-     * cold start.
+     * Storage before memory: if the write fails, memory keeps the original
+     * [AccessTokenEntry.expiresAt]; otherwise [hydrate] would resurrect the
+     * "invalidated" token on the next cold start.
      */
     fun invalidate(domain: String) =
         lock.withLock {
@@ -126,12 +111,9 @@ internal class AccessTokenCache(
         }
 
     /**
-     * Remove the entry from both memory and persistent storage.
-     *
-     * Storage before memory: if the delete fails the entry stays
-     * observable so the caller can retry. If we cleared memory first
-     * and storage failed, the next cold start would resurrect the
-     * still-persisted token.
+     * Remove the entry from both memory and persistent storage. Storage
+     * first: if the delete fails the entry stays observable so the caller can
+     * retry, and a cold start can't resurrect it.
      */
     fun clear(domain: String) =
         lock.withLock {

@@ -13,53 +13,40 @@ import so.prelude.android.auth.http.dpopHtu
  * Concurrency invariants:
  *
  *   1. Wait for any in-flight refresh before snapshotting the refresh
- *      token, so `/revoke` signs itself with the post-rotation token
- *      instead of one the server has already retired. The drain runs
- *      inside the dedup block so coalesced callers piggyback on the
- *      elected caller's join.
+ *      token, so `/revoke` signs with the post-rotation token. The
+ *      drain runs inside the dedup block.
  *
  *   2. Coalesce concurrent callers via [PreludeAuthClient.inflightLogout]
  *      so N parallel `logout()` calls produce one `/revoke` round-trip.
- *      Without dedup the second caller would hit "already revoked" and
- *      surface a spurious [PreludeAuthError.Unauthorized].
+ *      Otherwise the second caller hits "already revoked" and surfaces
+ *      a spurious [PreludeAuthError.Unauthorized].
  *
  *   3. Order is **snapshot → wipe → bump → /revoke**. Bumping
  *      [PreludeAuthClient.sessionEpoch] AFTER the wipe is load-
- *      bearing for the resurrection guard: any refresh whose snapshot
- *      read pre-wipe tokens captured the pre-bump epoch, so its post-
- *      network check sees the mismatch and bails before persisting
- *      rotated tokens back into stores we just emptied. A refresh that
- *      starts after the wipe reads an empty store and is rejected by
- *      the server.
+ *      bearing for the resurrection guard: a refresh that read
+ *      pre-wipe tokens captured the pre-bump epoch, so its post-
+ *      network check bails before persisting into the emptied stores.
  *
- *   4. Wipe local state BEFORE the `/revoke` round-trip. A failed
- *      server call therefore still leaves the client locally logged
- *      out — the stores are already empty.
+ *   4. Wipe local state BEFORE the `/revoke` round-trip, so a failed
+ *      server call still leaves the client locally logged out.
  *
  *   5. Best-effort wipe: every store delete is attempted regardless of
  *      earlier failures, then the first captured error is re-thrown
- *      after `/revoke` so callers know local state is partial. The
- *      wipe error wins over a `/revoke` failure: a stale credential
- *      left on a (potentially compromised) device is more dangerous
- *      than a server session the server's TTL eventually clears, and
- *      silencing the wipe error would also hide the partial state from
- *      the caller, who would then have no signal that a retry is
- *      needed.
+ *      after `/revoke`. The wipe error wins over a `/revoke` failure:
+ *      a stale credential left on the device is more dangerous than a
+ *      server session its TTL will clear, and the caller needs the
+ *      signal to retry.
  */
 
 /**
  * Revoke the current session on the server and wipe every
  * domain-scoped credential this client owns.
  *
- * Local state is wiped *before* `POST /revoke` fires. A failed server
- * round-trip therefore still leaves the client locally logged out, and
- * a concurrent [refresh] can't resurrect the session after this
- * returns — the stores it would need to write into are already empty.
+ * Local state is wiped *before* `POST /revoke` fires, so a failed server
+ * round-trip still leaves the client locally logged out.
  *
  * Concurrent callers share a single round-trip via
- * [PreludeAuthClient.inflightLogout]. The first caller does the
- * work; any others arriving before it completes join the same task and
- * observe the same outcome (success or thrown error).
+ * [PreludeAuthClient.inflightLogout] and observe the same outcome.
  *
  * Errors propagate from two sources, with the **wipe error winning
  * over the `/revoke` error** when both occur:
@@ -74,23 +61,15 @@ import so.prelude.android.auth.http.dpopHtu
  * token — there's nothing to revoke against. The local wipe still runs.
  */
 suspend fun PreludeAuthClient.logout() {
-    // Coalesce concurrent callers onto one round-trip. Drain, snapshot,
-    // wipe, bump, and `/revoke` all live inside the dedup block so
-    // coalesced callers piggyback on the elected caller's work.
     inflightLogout.runOrJoin {
-        // Drain any in-flight refresh so the snapshot below reads the
-        // rotated token: `/revoke` with a spent one is rejected.
+        // `/revoke` with a spent refresh token is rejected.
         inflightRefresh.joinIfRunning()
         doLogout()
     }
 }
 
 /**
- * Snapshot, wipe, bump epoch, then `/revoke`. Internal so the public
- * [logout] entry point can wrap us in dedup bookkeeping without that
- * concern leaking into the I/O sequence itself.
- *
- * Order is **snapshot → wipe → bump → /revoke** — see invariant (3) in
+ * Snapshot, wipe, bump epoch, then `/revoke` — see invariant (3) in
  * the file header.
  */
 private suspend fun PreludeAuthClient.doLogout() {
@@ -116,10 +95,7 @@ private suspend fun PreludeAuthClient.doLogout() {
             refreshTokenStore.get(domain)?.refreshToken
         }.rethrowingCancellation().getOrNull()
 
-    // Wipe; capture (don't throw) any error so a partial failure
-    // doesn't abandon the server session. The wipe error is re-surfaced
-    // below — see the precedence rules in the file header — but only
-    // after `/revoke` has had its chance to fire.
+    // Captured, not thrown, so a partial failure doesn't skip `/revoke`.
     val wipeError: Throwable? =
         try {
             clearAllStores()
@@ -128,23 +104,17 @@ private suspend fun PreludeAuthClient.doLogout() {
             e
         }
 
-    // Bump AFTER the wipe — see invariant (3). A pre-wipe bump leaves a
-    // window where a refresh starting between the bump and the wipe
-    // captures the post-bump epoch, reads pre-wipe tokens, passes its
-    // post-network check, and resurrects the session.
+    // Bump AFTER the wipe — see invariant (3).
     sessionEpoch.getAndIncrement()
 
-    // No credentials on file — there's nothing to revoke against, so
-    // skip the round-trip and surface any wipe error if one occurred.
+    // Nothing to revoke against.
     if (dpopKey == null || refreshToken.isNullOrEmpty()) {
         wipeError?.let { throw it }
         return
     }
 
-    // Build the `/revoke` request, signing the DPoP proof inline. A
-    // signing failure is unrecoverable without the original DPoP private
-    // key, so degrade to skipping `/revoke`: the local wipe already ran
-    // and the server session expires on its own via TTL.
+    // A signing failure is unrecoverable, so skip `/revoke`: the server
+    // session expires via TTL.
     val request =
         runCatching {
             buildRevokeRequest(dpopKey, dpopNonce, dpopSkewMs, refreshToken)
@@ -154,8 +124,7 @@ private suspend fun PreludeAuthClient.doLogout() {
                 return
             }
 
-    // Send `/revoke` and capture (don't throw) any failure: the wipe
-    // error wins over it — see invariant (5) in the file header.
+    // The wipe error wins over a revoke failure — invariant (5).
     val revokeError =
         runCatching {
             httpClient.sendExpectingNoBody(request)
@@ -195,14 +164,8 @@ private fun PreludeAuthClient.buildRevokeRequest(
 }
 
 /**
- * `runCatching` catches every [Throwable] — including
- * [CancellationException] — so chaining straight to [Result.getOrNull]
- * (or [Result.exceptionOrNull]) silently eats cooperative cancellation
- * and lets a cancelled coroutine carry on past the catch. This rethrows
- * [CancellationException] before the terminal accessor runs.
- *
- * Returns the [Result] unchanged on success or any non-cancellation
- * failure so callers can chain their preferred accessor.
+ * `runCatching` also catches [CancellationException]; this rethrows it
+ * so chaining to [Result.getOrNull] doesn't swallow cancellation.
  */
 private fun <T> Result<T>.rethrowingCancellation(): Result<T> = onFailure { if (it is CancellationException) throw it }
 
@@ -211,12 +174,7 @@ private fun <T> Result<T>.rethrowingCancellation(): Result<T> = onFailure { if (
  * keypair, DPoP nonce, refresh token, access-token cache.
  *
  * Best-effort — every delete is attempted regardless of earlier
- * failures, then the first captured error is re-thrown. Keeping all
- * four deletes on the same code path means a partial wipe is the worst
- * case rather than an "early throw skipped the cache delete"
- * pathological state.
- *
- * Internal so [logout] can call it; not part of the public surface.
+ * failures, then the first captured error is re-thrown.
  */
 internal fun PreludeAuthClient.clearAllStores() {
     var firstError: Throwable? = null
@@ -241,10 +199,8 @@ internal fun PreludeAuthClient.clearAllStores() {
     // diverges from [domain] whenever `hostOverride` is set. Without this,
     // the next login would see markers from the revoked session.
     attempt { httpClient.cookieJar?.clear(baseUrl.host.lowercase()) }
-    // In-memory step-up handle, not a store — `AtomicReference.set`
-    // can't throw, so it lives outside `attempt`. Logically part of
-    // the wipe: a stale challenge that survives logout would let a
-    // post-logout observer believe a flow is still in progress.
+    // A stale step-up challenge must not survive logout. In-memory and
+    // can't throw, so it lives outside `attempt`.
     setActiveStepUp(null)
     sealed = false
 

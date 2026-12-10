@@ -19,12 +19,8 @@ import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Pre-wired [PreludeAuthClient] + backing stores + stub HTTP
- * session, so each test focuses on behaviour rather than setup.
- *
- * The internal [PreludeAuthClient] constructor accepts a nullable
- * `applicationContext` — tests pass `null` because none of the
- * in-memory test doubles need a Context.
+ * Pre-wired [PreludeAuthClient] + backing stores + stub HTTP session.
+ * Tests pass a `null` `applicationContext`: no in-memory double needs a Context.
  */
 internal class Fixture(
     val baseUrl: URL,

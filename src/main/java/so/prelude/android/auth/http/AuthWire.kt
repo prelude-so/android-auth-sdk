@@ -7,28 +7,14 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 
-/**
- * `application/json` media type used by every auth-API request body.
- *
- * Centralised so callers can attach it without re-parsing the string and
- * so a future move to a different content type (e.g. `application/cbor`)
- * lands in one place.
- */
 internal val JSON_MEDIA_TYPE: MediaType = "application/json".toMediaType()
 
 /**
  * JSON encoder for outbound auth-API request bodies.
  *
- * `encodeDefaults = false` omits nullable fields whose runtime value
- * matches their default (typically `null`). Without this, optional
- * fields like `login_config_id` would ship as explicit `null`, which
- * the server treats differently from "absent" on some routes.
- *
- * Decoding is handled by [HttpClient.defaultJson], which is laxer
- * (`ignoreUnknownKeys = true`) so the SDK survives additive server
- * changes.
- *
- * Shared across login surfaces so encoding stays uniform.
+ * `encodeDefaults = false` omits optional fields at their default (typically
+ * `null`): the server treats an explicit `null` differently from "absent" on
+ * some routes. Decoding uses [HttpClient.defaultJson].
  */
 internal val WIRE_JSON: Json = Json { encodeDefaults = false }
 
@@ -52,10 +38,7 @@ internal data class StartOTPLoginRequestBody(
 /**
  * Wire-shaped projection of [so.prelude.android.auth.PreludeIdentifier].
  *
- * The public type uses an enum and the wire payload uses a `String`, so
- * we keep a small DTO at the boundary instead of teaching the public
- * enum about [kotlinx.serialization]. The `type` field carries the
- * `phone_number` / `email_address` wire values.
+ * The `type` field carries the `phone_number` / `email_address` wire values.
  */
 @Serializable
 internal data class WireIdentifier(
@@ -68,13 +51,7 @@ internal data class WireIdentifier(
 internal data class CheckOTPRequestBody(
     val code: String,
 ) {
-    /**
-     * Redact the OTP plaintext from `toString()` so a stray
-     * `Log.d(..., body.toString())` (or a coroutine error path
-     * that captures the body as context) doesn't leak the code
-     * the user just typed. JSON encoding still ships the
-     * plaintext — redaction targets only stringified surfaces.
-     */
+    /** Redacts the OTP from `toString()`; JSON encoding still ships it. */
     override fun toString(): String = "CheckOTPRequestBody(code=<redacted>)"
 }
 
@@ -83,10 +60,8 @@ internal data class CheckOTPRequestBody(
 /**
  * Body posted to `POST /v1/session/login/email/password`.
  *
- * The plaintext is unwrapped from
- * [so.prelude.android.auth.RedactedString] at the call site (in
- * `loginWithPassword`) and copied into this DTO solely to be encoded
- * as JSON; the DTO is short-lived and never logged.
+ * The plaintext is unwrapped from [so.prelude.android.auth.RedactedString]
+ * at the call site and copied here solely to be encoded as JSON.
  *
  * @property identifier email address to authenticate.
  * @property password plaintext password to verify against the policy.
@@ -99,14 +74,7 @@ internal data class LoginWithPasswordRequestBody(
     val password: String,
     @SerialName("dispatch_id") val dispatchId: String? = null,
 ) {
-    /**
-     * Override the auto-generated `toString()` so a stray
-     * `Log.d(..., body.toString())` (or a coroutine error path that
-     * dumps the request DTO) cannot leak the plaintext. The encoded
-     * JSON still carries the password — that's the whole point of the
-     * struct — but it lives only inside the OkHttp request body for
-     * the duration of one network call.
-     */
+    /** Redacts the password from `toString()`; JSON encoding still ships it. */
     override fun toString(): String = "LoginWithPasswordRequestBody(identifier=$identifier, password=<redacted>, dispatchId=$dispatchId)"
 }
 
@@ -144,12 +112,9 @@ internal data class FinalizeLoginRequestBody(
     @SerialName("code_verifier") val codeVerifier: String? = null,
 ) {
     /**
-     * Redact both fields: the challenge token is a bearer-equivalent
-     * for the in-flight login and the verifier is the PKCE secret
-     * that authorizes its redemption — one leaked log line must not
-     * carry both halves of the exchange. A `null` verifier renders
-     * as `null`, preserving the "was PKCE bound?" signal. JSON
-     * encoding still ships the values.
+     * Redacts both fields: one leaked log line must not carry both halves of
+     * the exchange. A `null` verifier renders as `null`, preserving the "was
+     * PKCE bound?" signal. JSON encoding still ships the values.
      */
     override fun toString(): String =
         "FinalizeLoginRequestBody(challengeToken=<redacted>, codeVerifier=${if (codeVerifier == null) "null" else "<redacted>"})"
@@ -319,10 +284,8 @@ internal data class StepUpRefreshRequestBody(
 /**
  * Body posted to `POST /v1/session/me/password/reset`.
  *
- * The plaintext is unwrapped from
- * [so.prelude.android.auth.RedactedString] at the call site (in
- * `changePassword`) and copied into this DTO solely to be encoded
- * as JSON; the DTO is short-lived and never logged.
+ * The plaintext is unwrapped from [so.prelude.android.auth.RedactedString]
+ * at the call site and copied here solely to be encoded as JSON.
  *
  * @property password new plaintext password to write against the
  *   authenticated session.
@@ -331,12 +294,7 @@ internal data class StepUpRefreshRequestBody(
 internal data class ChangePasswordRequestBody(
     val password: String,
 ) {
-    /**
-     * Override the auto-generated `toString()` so a stray
-     * `Log.d(..., body.toString())` (or a coroutine error path that
-     * dumps the request DTO) cannot leak the plaintext. Same shape
-     * as [LoginWithPasswordRequestBody]'s redaction.
-     */
+    /** Redacts the password from `toString()`, as [LoginWithPasswordRequestBody] does. */
     override fun toString(): String = "ChangePasswordRequestBody(password=<redacted>)"
 }
 
@@ -345,11 +303,9 @@ internal data class ChangePasswordRequestBody(
 /**
  * Body returned by `GET /v1/session/password/compliancy`.
  *
- * Wire-shaped projection of
- * [so.prelude.android.auth.PreludePasswordCompliancy] — the public
- * type lives in `Global.kt` and is deliberately free of
- * [kotlinx.serialization] so the wire DTO can evolve (added fields,
- * renamed keys) without breaking the public ABI.
+ * Wire-shaped projection of [so.prelude.android.auth.PreludePasswordCompliancy],
+ * which stays free of [kotlinx.serialization] so the wire DTO can evolve
+ * without breaking the public ABI.
  */
 @Serializable
 internal data class PasswordCompliancyResponse(
@@ -367,18 +323,13 @@ internal data class PasswordCompliancyResponse(
  * Wire-shaped projection of
  * [so.prelude.android.auth.PreludeSessionView].
  *
- * Timestamps stay as [String]s on the wire (ISO 8601 UTC) and are
- * parsed into [java.time.Instant] at the boundary in
- * `PreludeAuthClient+Sessions.kt`. Keeping the parsing in one place
- * means a malformed timestamp surfaces as a single, consistent decode
- * failure regardless of which field carried the bad value.
+ * Timestamps stay as [String]s on the wire (ISO 8601 UTC) and are parsed into
+ * [java.time.Instant] in one place, `PreludeAuthClient+Sessions.kt`.
  *
- * Every field defaults so a server response missing one decodes into
- * an empty / sentinel value rather than a structural
- * [kotlinx.serialization.MissingFieldException]. Empty timestamps
- * still trip [parseInstant] in `toPublic` and surface as the SDK's
- * `decoding_failed` error — same outcome as today, just routed
- * through the public error type instead of a kotlinx exception.
+ * Every field defaults so a response missing one decodes to an empty value
+ * rather than a [kotlinx.serialization.MissingFieldException]. Empty
+ * timestamps still trip [parseInstant] in `toPublic` and surface as the SDK's
+ * `decoding_failed` error.
  */
 @Serializable
 internal data class SessionViewResponse(

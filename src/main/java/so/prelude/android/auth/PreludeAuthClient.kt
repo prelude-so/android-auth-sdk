@@ -106,28 +106,20 @@ class PreludeAuthClient internal constructor(
     internal val domain: String = deriveDomain(baseUrl, hostOverride)
 
     /**
-     * Single-flight coordinator for [refresh]. Coalesces concurrent
-     * callers (explicit refresh + the 401-driven
-     * [AutoRefreshInterceptor]) onto one round-trip — refresh tokens
-     * are single-use and spending one twice triggers a server-side
-     * revocation cascade.
-     *
-     * The slot is cleared synchronously with task completion (see
-     * [Inflight] for the rationale) so a stale failure can't latch in
-     * the slot and propagate to subsequent callers.
+     * Single-flight coordinator for [refresh]. Refresh tokens are
+     * single-use: spending one twice triggers a server-side revocation
+     * cascade.
      *
      * `internal` so [logout] can drain an in-flight refresh before
-     * snapshotting the refresh token: a `/refresh` mid-rotation must
-     * complete (or fail) before `/revoke` signs itself, otherwise the
-     * snapshot reads the pre-rotation token and the server rejects it.
+     * snapshotting the refresh token; otherwise `/revoke` signs with the
+     * pre-rotation token and the server rejects it.
      */
     internal val inflightRefresh = Inflight<PreludeUser>()
 
     /**
      * Single-flight coordinator for [logout]. Without dedup, a second
      * concurrent caller would hit a 401 for "already revoked" and
-     * surface a spurious [PreludeAuthError.Unauthorized]. Same slot-
-     * clearing discipline as [inflightRefresh].
+     * surface a spurious [PreludeAuthError.Unauthorized].
      */
     internal val inflightLogout = Inflight<Unit>()
 
@@ -140,30 +132,18 @@ class PreludeAuthClient internal constructor(
     internal val inflightMigrate = Inflight<PreludeUser>()
 
     /**
-     * Serialises [revokeSessions] callers. Unlike [inflightLogout] we
-     * don't dedup-coalesce: callers can pass different
-     * [PreludeRevokeTarget]s, so two concurrent callers must not share
-     * one round-trip's outcome (the joiner's intent would never fire).
-     * A plain mutex serialises them instead — concurrent same-target
-     * callers (e.g. a double-tapped UI button) run sequentially; the
-     * second observes whatever state the first left, which is the
-     * honest answer when revoking-the-calling-session has already
-     * succeeded once.
+     * Serialises [revokeSessions] callers. Not coalesced like
+     * [inflightLogout]: callers can pass different [PreludeRevokeTarget]s,
+     * so a joiner must not share another caller's outcome.
      */
     internal val revokeMutex = Mutex()
 
     /**
      * Monotonic counter bumped by [logout]. [doRefresh] and
      * [finalizeLogin] capture it at entry and bail before persisting
-     * rotated tokens if logout moved the counter mid-flight — a
-     * logout that happened during refresh / login finalization
-     * invalidates anything those flows were about to write back into
-     * the stores logout just wiped.
-     *
-     * `AtomicLong` rather than a plain `Long` for the cross-thread
-     * publish: refresh runs on `Dispatchers.IO`, the logout wipe runs
-     * on the [inflightLogout] scope, and the bump must be visible to
-     * a concurrent refresh's check without a separate lock.
+     * rotated tokens if logout moved the counter mid-flight, so they
+     * don't write back into the stores logout just wiped. `AtomicLong` so
+     * the bump is visible to a refresh on another thread without a lock.
      */
     internal val sessionEpoch: AtomicLong = AtomicLong(0)
 
@@ -230,11 +210,6 @@ class PreludeAuthClient internal constructor(
         deviceKeyStore = AndroidKeystoreDeviceKeyStore(),
     )
 
-    /**
-     * [DPoPInterceptor] bound to this client's key store and
-     * canonical authority. Recreated per-call so future tests can
-     * substitute custom proof-builders without mutating shared state.
-     */
     internal val dpopInterceptor: DPoPInterceptor
         get() = DPoPInterceptor(keyStore = keyStore, domain = domain, hostOverride = hostOverride)
 
@@ -355,13 +330,8 @@ class PreludeAuthClient internal constructor(
      */
     suspend fun refresh(): PreludeUser {
         requireUnsealed()
-        // Fast path: a still-valid cached token short-circuits the
-        // dedup machinery and the network round-trip entirely.
         accessTokenCache.get(domain)?.let { return makeUserForRefresh(it.accessToken) }
 
-        // Inflight handles the second cache check inside its lock and
-        // dedups concurrent callers onto one round-trip. The closure
-        // runs on Inflight's IO scope.
         return inflightRefresh.runOrJoin(
             precheck = { accessTokenCache.get(domain)?.let { makeUserForRefresh(it.accessToken) } },
             block = { doRefresh() },
@@ -408,17 +378,12 @@ class PreludeAuthClient internal constructor(
             )
 
         if (body.accessToken.isEmpty()) {
-            // Server returned a 200 with an empty token — defensive
-            // guard against a backend regression. Treat as an explicit
-            // refresh failure so the auto-refresh interceptor can
-            // surface the original 401 rather than retrying with `""`.
+            // A 200 with an empty token: fail explicitly so the auto-refresh
+            // interceptor surfaces the original 401 instead of retrying with `""`.
             throw PreludeAuthError.RefreshFailed("Server returned an empty access token")
         }
 
-        // Epoch guard: a logout that landed while /refresh was in
-        // flight has already wiped the stores we're about to write.
-        // Throw so the caller treats it like any other refresh failure
-        // and the wipe stays clean.
+        // A logout during /refresh already wiped the stores; throw so the wipe stays clean.
         if (sessionEpoch.get() != startEpoch) {
             throw PreludeAuthError.Unauthorized("session revoked during refresh")
         }
@@ -469,11 +434,8 @@ class PreludeAuthClient internal constructor(
     ): Request.Builder = buildSessionRequest(sessionUrl(path).build(), method)
 
     /**
-     * Builder-on-URL overload of [buildSessionRequest] for routes that
-     * attach query parameters — callers compose an [HttpUrl] via
-     * [sessionUrl] and pass it in directly, instead of the original
-     * "build path, then `.url()` it back" pattern that parsed the URL
-     * twice and read like a workaround.
+     * Overload of [buildSessionRequest] for routes that attach query
+     * parameters: compose an [HttpUrl] via [sessionUrl] and pass it in.
      */
     internal fun buildSessionRequest(
         url: HttpUrl,
@@ -489,9 +451,6 @@ class PreludeAuthClient internal constructor(
                 .method("POST", EMPTY_JSON_BODY)
                 .header(HttpHeader.CONTENT_TYPE, "application/json")
         } else {
-            // OkHttp accepts a null body for any method that doesn't
-            // require one (GET / HEAD / DELETE etc.); see
-            // `HttpMethod.requiresRequestBody`.
             builder.method(method, null)
         }
         if (!hostOverride.isNullOrEmpty()) {
@@ -526,12 +485,9 @@ class PreludeAuthClient internal constructor(
         return try {
             dispatcher.dispatch()
         } catch (e: CancellationException) {
-            // Structured-concurrency cancellation must propagate as-is.
             throw e
         } catch (e: Exception) {
-            // Catches Exception (not Throwable) so JVM Error subclasses
-            // (OutOfMemoryError, LinkageError, ...) keep their default
-            // propagation.
+            // Not Throwable: JVM Errors (OutOfMemoryError, ...) keep propagating.
             Log.e("PreludeAuth", "failed to dispatch signals", e)
             null
         }
@@ -542,12 +498,7 @@ class PreludeAuthClient internal constructor(
      * client/server clock skew so the stored expiry compares
      * correctly against the local device clock.
      *
-     * `serverExpiresAt + timeDiffSec` is exact in `Long` space — both
-     * sides are seconds. The skew is already truncated to seconds in
-     * [HttpClient], so no rounding choice arises.
-     *
-     * Internal so the various login flows can share the clock-skew
-     * adjustment without duplicating the calculation.
+     * Both `serverExpiresAt` and `timeDiffSec` are in seconds.
      */
     internal fun storeAccessToken(
         accessToken: String,
@@ -582,9 +533,6 @@ class PreludeAuthClient internal constructor(
      * [makeUser] wrapped for the refresh path: decode failures
      * surface as [PreludeAuthError.RefreshFailed] rather than the
      * JWT decoder's internal [PreludeAuthError.InvalidChallengeToken].
-     * Centralised so every refresh entry point — both `refresh()`
-     * fast paths and `doRefresh` post-network — reports the same
-     * public-facing error type.
      */
     private fun makeUserForRefresh(accessToken: String): PreludeUser =
         try {
@@ -614,11 +562,6 @@ class PreludeAuthClient internal constructor(
                     "baseUrl must have a host, or hostOverride must be non-empty",
                 )
 
-        /**
-         * Validate the configuration up-front so an invalid
-         * [baseUrl] / [hostOverride] surfaces before any of the
-         * default factories opens a SharedPreferences file on disk.
-         */
         fun validate(
             baseUrl: URL,
             hostOverride: String?,

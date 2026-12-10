@@ -12,13 +12,6 @@ import so.prelude.android.auth.http.WIRE_JSON
 import so.prelude.android.auth.passkey.CredentialManagerCeremony
 import so.prelude.android.auth.passkey.PasskeyCeremony
 
-/*
- * Passkey step-up surface for [PreludeAuthClient].
- *
- * Advances a `verify_passkey` step by asserting a passkey. Use
- * [submitStepUpOTP] for OTP steps instead.
- */
-
 /**
  * Advance a `verify_passkey` step-up by asserting a passkey.
  *

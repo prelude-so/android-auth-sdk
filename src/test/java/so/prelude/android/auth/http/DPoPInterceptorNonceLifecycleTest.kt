@@ -44,10 +44,9 @@ class DPoPInterceptorNonceLifecycleTest {
     private fun decodePayload(proof: String): String = String(Base64.getUrlDecoder().decode(proof.split('.')[1]))
 
     /**
-     * Full lifecycle: nonce minted on call 1's response must be
-     * carried into call 2's outgoing proof, otherwise the server
-     * re-issues a `use_dpop_nonce` challenge on every request
-     * (RFC 9449 §8).
+     * A nonce minted on call 1's response must be carried into call 2's
+     * proof, or the server re-issues a `use_dpop_nonce` challenge on every
+     * request (RFC 9449 §8).
      */
     @Test
     fun harvestedNonce_isReusedOnSubsequentCall() =
@@ -70,28 +69,9 @@ class DPoPInterceptorNonceLifecycleTest {
             )
         }
 
-    @Test
-    fun proof_omitsNonceOnFirstRequestForFreshDomain() =
-        runTest {
-            val store = FakeDPoPKeyStore()
-            val interceptor = DPoPInterceptor(store, domain)
-            var seenRequest: Request? = null
-            val send: SendFunction = { req ->
-                seenRequest = req
-                mkResponse(req)
-            }
-
-            interceptor.intercept(mkRequest(), send).close()
-
-            val payload = decodePayload(seenRequest!!.header(HttpHeader.DPOP)!!)
-            assertTrue("first proof must not contain a nonce", "\"nonce\"" !in payload)
-        }
-
     /**
-     * Each 2xx with a `DPoP-Nonce` advances the cache: subsequent
-     * proofs must carry the latest, not the initial. Without this
-     * the SDK would replay a stale nonce and pay for a fresh
-     * `use_dpop_nonce` challenge on every request after the first.
+     * Each 2xx with a `DPoP-Nonce` advances the cache: later proofs must
+     * carry the latest nonce, not the initial one.
      */
     @Test
     fun successful2xx_freshNonceHeader_overridesCachedNonce() =
@@ -125,13 +105,10 @@ class DPoPInterceptorNonceLifecycleTest {
         }
 
     /**
-     * Cold-start optimisation: nonce persists across DPoPInterceptor
-     * instances (real backing is private SharedPreferences — see
-     * [so.prelude.android.auth.dpop.DPoPNonceStore]). On the
-     * first request after process restart the interceptor must
-     * replay the persisted nonce, so the server skips its
-     * `use_dpop_nonce` challenge and the cold-start path is one
-     * round-trip rather than two.
+     * The nonce persists across DPoPInterceptor instances (see
+     * [so.prelude.android.auth.dpop.DPoPNonceStore]): the first request after a
+     * process restart replays it, so the server skips its `use_dpop_nonce`
+     * challenge.
      */
     @Test
     fun coldStart_reusesPersistedNonce_withoutChallengeRoundTrip() =

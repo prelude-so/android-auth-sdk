@@ -91,17 +91,12 @@ internal class AndroidKeystoreStore(
             try {
                 keyStore.getEntry(alias, null)
             } catch (e: Exception) {
-                // `UnrecoverableKeyException` shows up when the user changed
-                // their lockscreen credential and invalidated the key —
-                // surface as a real failure rather than silently treating
-                // it as "not found", which would create a duplicate.
+                // `UnrecoverableKeyException` (lockscreen credential changed) is a
+                // real failure; "not found" would create a duplicate key.
                 throw DPoPKeyStoreError.KeystoreFailure(e)
             } ?: return null
-        // If the alias is occupied but not by a PrivateKeyEntry, refuse
-        // to proceed. AndroidKeyStore's `KeyPairGenerator.generateKeyPair()`
-        // silently overwrites alias collisions, so falling through to
-        // the create path here would silently destroy whatever owns
-        // the alias.
+        // Refuse an alias held by a non-PrivateKeyEntry: `generateKeyPair()`
+        // silently overwrites alias collisions.
         val entry =
             raw as? KeyStore.PrivateKeyEntry
                 ?: throw DPoPKeyStoreError.KeystoreFailure(

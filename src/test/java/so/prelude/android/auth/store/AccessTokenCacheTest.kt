@@ -14,16 +14,9 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Unit tests for [AccessTokenCache].
  *
- * Two themes:
- *
- *   1. Happy-path round-tripping — `set`/`get`, `hydrate` reads what
- *      `set` wrote, `clear` wipes both stores.
- *
- *   2. The storage-first ordering invariants — when the persistent
- *      backend fails, the cache's in-memory state must not have
- *      advanced. Without that property a partial failure could let
- *      the next cold start (which calls `hydrate`) silently overturn
- *      whatever mutation the caller thought succeeded.
+ * Includes the storage-first ordering invariants: when the persistent
+ * backend fails, the in-memory state must not have advanced, or the next
+ * cold start (`hydrate`) silently overturns the mutation.
  */
 class AccessTokenCacheTest {
     // Round Unix timestamp keeps the expiry maths in the tests readable.
@@ -238,10 +231,7 @@ class AccessTokenCacheTest {
         val fresh = AccessTokenCache(clock = clock, storage = backend)
         fresh.hydrate(domain)
 
-        // Both views agree: the original entry is intact. Before the
-        // storage-first ordering, memory would have said "expired"
-        // while the persistent row still held the original — the
-        // expiry would silently disappear on restart.
+        // Both views agree: the original entry is intact.
         assertEquals(original, cache.get(domain))
         assertEquals(original, fresh.get(domain))
     }
@@ -262,19 +252,14 @@ class AccessTokenCacheTest {
             // expected
         }
 
-        // Memory still shows the entry, so the caller can see the clear
-        // didn't stick and retry / surface the error. A memory-first
-        // implementation would have hidden the entry while leaving the
-        // still-present persistent row to resurrect it on next launch.
+        // Memory still shows the entry: a memory-first clear would let the
+        // persistent row resurrect it on next launch.
         assertEquals(entry, cache.get(domain))
     }
 
     @Test
     fun failedSet_doesNotResurrectPriorEntryOnHydrate() {
-        // Belt-and-braces companion to `failedSet_leavesMemoryUntouched`:
-        // an aborted overwrite must leave the **persistent** side intact
-        // too. SharedPreferences is atomic per `commit()`, but a bug in
-        // our wrapper could partially-write. This pins the contract.
+        // An aborted overwrite must leave the **persistent** side intact too.
         val backend = FailingAccessTokenStorage(InMemoryAccessTokenStorage())
         val cache = AccessTokenCache(clock = clock, storage = backend)
         val first = makeEntry(accessToken = "first", expiresIn = 300)
@@ -340,10 +325,7 @@ class AccessTokenCacheTest {
         writer.join()
         reader.join()
 
-        // Surface a child-thread assertion failure as a test failure
-        // on the JUnit thread. Without this, Thread.join() would
-        // return cleanly and the test would pass even though the
-        // reader's invariant check raised.
+        // Without this, join() returns cleanly even if a child's assertion failed.
         childFailure.get()?.let { throw AssertionError("child thread failed: ${it.message}", it) }
 
         // Final state is the last write — basic liveness check that
@@ -371,10 +353,7 @@ class AccessTokenCacheTest {
 
     @Test
     fun get_doesNotRedecodePersistedBlobEachCall() {
-        // Once hydrated, in-memory access is the fast path. We verify
-        // it by counting reads against the storage backend rather than
-        // pinning the in-memory map's identity invariants — the latter
-        // is implementation detail, the former is the contract.
+        // Verified by counting storage reads, not the in-memory map's internals.
         val storage = CountingAccessTokenStorage(InMemoryAccessTokenStorage())
         val cache = AccessTokenCache(clock = clock, storage = storage)
         val entry = makeEntry()

@@ -3,16 +3,11 @@ package so.prelude.android.auth.store
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * In-memory [AccessTokenStorage] for unit tests.
+ * In-memory [AccessTokenStorage] for unit tests: plain JUnit has no
+ * [android.content.Context] for the SharedPreferences-backed one.
  *
- * Vanilla Android library unit tests have no [android.content.Context]
- * unless Robolectric is on the classpath, so the production
- * [SharedPreferencesAccessTokenStorage] can't be exercised in plain
- * JUnit. This double covers the same surface in a few lines.
- *
- * Intentionally not concurrency-safe at the read-modify-write level —
- * the cache holds a lock across the persistent + in-memory mutation,
- * so this only needs per-call atomicity.
+ * Not concurrency-safe at the read-modify-write level: the cache holds a lock
+ * across the mutation, so per-call atomicity is enough.
  */
 internal class InMemoryAccessTokenStorage : AccessTokenStorage {
     private val rows = ConcurrentHashMap<String, String>()
@@ -31,11 +26,7 @@ internal class InMemoryAccessTokenStorage : AccessTokenStorage {
     }
 }
 
-/**
- * An [AccessTokenStorage] that delegates to an inner backend and
- * counts read calls. Used to assert that the cache's hot path stays
- * in memory once an entry is hydrated.
- */
+/** An [AccessTokenStorage] that counts read calls, to assert the hot path stays in memory. */
 internal class CountingAccessTokenStorage(
     private val inner: AccessTokenStorage,
 ) : AccessTokenStorage {
@@ -56,13 +47,9 @@ internal class CountingAccessTokenStorage(
 }
 
 /**
- * An [AccessTokenStorage] that delegates to an inner backend but can
- * be told to throw on `write` or `delete`. Used by ordering-invariant
- * tests — when the backend rejects a write, the cache must not have
- * already mutated its in-memory state.
- *
- * Failure overrides are sticky so tests can flip them on between
- * setup and the operation under test.
+ * An [AccessTokenStorage] that can be told to throw on `write` or `delete`,
+ * for ordering-invariant tests. Overrides are sticky so tests can flip them on
+ * between setup and the operation under test.
  */
 internal class FailingAccessTokenStorage(
     private val inner: AccessTokenStorage,

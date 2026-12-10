@@ -7,14 +7,6 @@ import so.prelude.android.auth.http.PasskeyListResponse
 import so.prelude.android.auth.http.PasskeyRenameBody
 import so.prelude.android.auth.http.WIRE_JSON
 
-/*
- * Passkey management surface for [PreludeAuthClient].
- *
- * List / rename / delete the authenticated user's credentials. All
- * three routes are protected — bearer-authenticated and DPoP-bound —
- * so they run through `[autoRefreshInterceptor, dpopInterceptor]`.
- */
-
 /**
  * List the authenticated user's registered passkeys. Returns an
  * empty list when the user has none.

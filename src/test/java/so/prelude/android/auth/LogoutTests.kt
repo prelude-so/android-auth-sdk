@@ -27,19 +27,13 @@ import so.prelude.android.auth.store.RefreshTokenRecord
 import java.util.Base64
 
 /**
- * Regression tests for the concurrency and robustness invariants of
- * [PreludeAuthClient.logout].
- *
- * Uses [runBlocking] (real dispatchers) for the same reason as the
- * other suites in this module — the inflight-coordinator and
- * interceptor chain hop through their own `Dispatchers.IO`-backed
- * scopes, and mixing virtual time with a real dispatcher makes
- * assertions about coroutine interleaving fragile.
+ * Tests for the concurrency and robustness invariants of
+ * [PreludeAuthClient.logout]. Uses [runBlocking] (real dispatchers):
+ * the inflight coordinator and interceptor chain use their own
+ * `Dispatchers.IO` scopes.
  */
 class LogoutTests {
-    // Well-formed unsigned JWT — `JwtDecoder` only parses the payload,
-    // so this is enough to round-trip a `userId = user-1` profile and
-    // compute an expiry the cache will accept.
+    // Unsigned JWT; `JwtDecoder` only parses the payload.
     // payload: {"sub":"user-1"} → eyJzdWIiOiJ1c2VyLTEifQ
     private val jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.sig"
 
@@ -49,9 +43,7 @@ class LogoutTests {
         nonce: String? = "nonce-abc",
         accessTokenExpired: Boolean = false,
     ) {
-        // Force key materialisation so [FakeDPoPKeyStore.get] returns
-        // non-null — logout's snapshot only signs `/revoke` if it has
-        // a key on file.
+        // Logout only signs `/revoke` if a key is on file.
         keyStore.getOrCreate(domain)
         if (nonce != null) keyStore.setNonce(domain, nonce)
 
@@ -126,10 +118,8 @@ class LogoutTests {
         }
 
     /**
-     * Persisted clock skew must be wiped alongside the other
-     * domain-scoped stores. Without this, a stale correction from
-     * a previous session would leak into the next login's first
-     * proof.
+     * Persisted clock skew must be wiped with the other domain-scoped
+     * stores, or it leaks into the next login's first proof.
      */
     @Test
     fun logout_wipesPersistedClockSkew() =
@@ -195,11 +185,9 @@ class LogoutTests {
         }
 
     /**
-     * `/revoke` is signed inline (bypassing the DPoP interceptor),
-     * so it must read the persisted clock skew from the snapshot
-     * just like the interceptor does. Without this the proof's
-     * `iat` stays uncorrected and a clock-drifted device gets
-     * rejected — the exact failure mode this PR fixes elsewhere.
+     * `/revoke` is signed inline (bypassing the DPoP interceptor), so it
+     * must apply the persisted clock skew from the snapshot, or a
+     * clock-drifted device is rejected.
      */
     @Test
     fun logout_revokeProof_carriesClockSkewCorrection() =
@@ -287,23 +275,15 @@ class LogoutTests {
     fun logout_concurrentCallers_coalesceOntoOneRevoke() =
         runBlocking {
             // Without dedup the second caller would hit a 401 for "already
-            // revoked" and surface a spurious Unauthorized. Dedup ensures
-            // one round-trip per logical logout regardless of how many
-            // callers race.
+            // revoked" and surface a spurious Unauthorized.
             val fixture = Fixture.make()
             fixture.prePopulate()
             fixture.http.install("/v1/session/revoke", StubHttpSession.Canned(statusCode = 204))
-            // Gate `/revoke` so all 16 callers are guaranteed to be in
-            // flight before any of them completes — without the gate, the
-            // first caller could finish before the rest enter and we'd
-            // miss the dedup path.
+            // The gate keeps the first caller from finishing before the rest enter.
             fixture.http.installGate("/v1/session/revoke")
 
             coroutineScope {
                 val tasks = (0 until 16).map { async { fixture.client.logout() } }
-                // Once one caller has filed `/revoke`, all 16 are guaranteed
-                // to either be on the same in-flight task or queued behind
-                // its mutex.
                 waitUntil { fixture.http.requestCount("/v1/session/revoke") >= 1 }
                 fixture.http.releaseGate("/v1/session/revoke")
                 tasks.awaitAll()
@@ -492,10 +472,7 @@ class LogoutTests {
             // session expires via TTL, so the error is silenced.
             val fixture = Fixture.make()
             fixture.prePopulate()
-            // Replace the materialised key with one that throws on
-            // sign — mimics the AVD-rollback / lock-screen-change
-            // shape that surfaces in production logcat as
-            // "ECDSA signing failed: Key permanently invalidated".
+            // Mimics "ECDSA signing failed: Key permanently invalidated".
             fixture.keyStore.setKey(
                 fixture.domain,
                 object : DPoPKey {
@@ -571,9 +548,7 @@ class LogoutTests {
                 supervisorScope {
                     val caller = async { fixture.client.logout() }
                     waitUntil { fixture.http.requestCount("/v1/session/revoke") >= 1 }
-                    // Give logout's `runCatching` block a tick to suspend
-                    // inside `httpClient.sendExpectingNoBody` rather than
-                    // racing the cancel against pre-suspend bookkeeping.
+                    // Let logout suspend in `sendExpectingNoBody` before cancelling.
                     yield()
                     caller.cancel()
                     caller.join()
@@ -612,10 +587,8 @@ class LogoutTests {
             )
             fixture.http.installGate("/v1/session/login/finalize")
 
-            // `supervisorScope` so the expected `Unauthorized` from the
-            // racing login doesn't cascade through the scope before we
-            // can assert on it — same reasoning as in
-            // `logout_concurrentRefreshDuringRevoke_cannotResurrectSession`.
+            // `supervisorScope` so the expected `Unauthorized` doesn't cascade
+            // before we assert on it.
             supervisorScope {
                 val login =
                     async {
@@ -626,9 +599,7 @@ class LogoutTests {
                             ),
                         )
                     }
-                // Wait for /login/finalize to be in flight, blocked at the
-                // gate. By this point sessionEpoch was captured at the old
-                // value.
+                // sessionEpoch was captured at the old value by now.
                 waitUntil { fixture.http.requestCount("/v1/session/login/finalize") >= 1 }
 
                 // Logout bumps the epoch + wipes stores while finalize is
@@ -655,9 +626,7 @@ class LogoutTests {
     // MARK: - Helpers
 
     /**
-     * Poll [predicate] every 5ms until it returns `true` or [timeoutMs]
-     * elapses. Used to rendezvous on observable markers (recorded-
-     * request counts) instead of fixed sleeps.
+     * Polls [predicate] until it returns `true` or [timeoutMs] elapses.
      */
     private suspend fun waitUntil(
         timeoutMs: Long = 2_000,

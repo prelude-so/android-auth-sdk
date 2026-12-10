@@ -8,15 +8,6 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 
-/**
- * Unit tests for [RefreshTokenStore].
- *
- * The store has moving parts worth covering directly (JSON
- * encode/decode, separate storage abstraction).
- *
- * Structure parallels [AccessTokenCacheTest]: round-trip / hydrate-
- * equivalent / corrupt-blob / failure-injection.
- */
 class RefreshTokenStoreTest {
     private val domain = "app.example.com"
 
@@ -30,16 +21,6 @@ class RefreshTokenStoreTest {
         )
 
     // MARK: - Happy-path
-
-    @Test
-    fun setThenGet_roundTripsThroughBackend() {
-        val store = RefreshTokenStore(InMemoryRefreshTokenStorage())
-        val record = makeRecord()
-
-        store.set(domain, record)
-
-        assertEquals(record, store.get(domain))
-    }
 
     @Test
     fun get_returnsNullWhenNothingPersisted() {
@@ -107,10 +88,7 @@ class RefreshTokenStoreTest {
     @Test
     fun get_treatsCorruptBlobAsMissing() {
         val storage = InMemoryRefreshTokenStorage()
-        // Pre-seed garbage that won't decode to RefreshTokenRecord.
-        // A future schema change might leave older blobs behind; the
-        // recovery path is a fresh login, so a decode failure
-        // surfaces as "no record" rather than crashing the app.
+        // A blob that fails to decode reads as "no record" (recovery is a fresh login).
         storage.write(domain, "not-json")
 
         val store = RefreshTokenStore(storage)

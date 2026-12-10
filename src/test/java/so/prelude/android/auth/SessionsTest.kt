@@ -21,10 +21,8 @@ import java.time.Instant
 /**
  * Unit tests for the list/revoke sessions surface.
  *
- * Uses [runBlocking] (real dispatchers) for the same reason as the
- * other suites — the interceptor chain hops through
- * `Dispatchers.IO`-backed scopes and mixing virtual time with a real
- * dispatcher makes assertions about coroutine interleaving fragile.
+ * Uses [runBlocking] (real dispatchers): the interceptor chain hops
+ * through `Dispatchers.IO` scopes.
  */
 class SessionsTest {
     // Well-formed unsigned JWT carrying `sub = user-1`, `sid = sess-current`.
@@ -181,10 +179,7 @@ class SessionsTest {
     @Test
     fun listSessions_omitsQueryParams_whenNotProvided() =
         runBlocking {
-            // Defaulting on the server (currently limit=10, offset=0)
-            // means a server-side default change lands without a client
-            // release. Pin that the SDK doesn't second-guess by sending
-            // explicit zeros / tens.
+            // The SDK must not send explicit defaults; the server picks them.
             val fixture = Fixture.make()
             fixture.preLogin()
             fixture.http.install(
@@ -201,10 +196,7 @@ class SessionsTest {
 
     @Test
     fun preludeListSessionsOptions_rejectsNegativeLimitAndOffset() {
-        // Fail-fast at the call site: a negative paging value is a
-        // programmer error, so we throw before the request goes out.
-        // Pin both fields independently so a future refactor that
-        // forgets one is visible.
+        // Both fields are checked independently.
         assertThrows(IllegalArgumentException::class.java) {
             PreludeListSessionsOptions(limit = -1)
         }
@@ -569,10 +561,7 @@ class SessionsTest {
     @Test
     fun revokeSessions_sessionId_isProperlyEncoded_inQueryString() =
         runBlocking {
-            // OkHttp's `addQueryParameter` percent-encodes per RFC 3986.
-            // Pin the contract so a future refactor that hand-builds the
-            // query string can't regress to manual concatenation that
-            // would mis-encode reserved characters.
+            // The query string must be percent-encoded per RFC 3986 (no manual concatenation).
             val fixture = Fixture.make()
             fixture.preLogin()
             fixture.http.install(
@@ -707,10 +696,8 @@ class SessionsTest {
                 2,
                 fixture.http.requestCount("/v1/session/me/revoke"),
             )
-            // Both callers succeed: the stub is path-keyed and idempotent,
-            // and the second caller's wipe-and-bump is a no-op against the
-            // already-empty stores. The point of the mutex isn't to fail
-            // the second caller; it's to prevent the racy double-wipe.
+            // Both succeed: the stub is idempotent and the second wipe is a no-op.
+            // The mutex prevents a racy double-wipe, not a second-caller failure.
             val (first, second) = outcomes
             assertTrue("first caller should succeed", first.isSuccess)
             assertTrue(
@@ -756,10 +743,7 @@ class SessionsTest {
     }
 
     /**
-     * Spin until [predicate] returns true or [timeoutMs] elapses. Same
-     * shape as `LogoutTests.waitUntil` — used to rendezvous on
-     * observable markers (recorded-request counts) instead of fixed
-     * sleeps.
+     * Polls [predicate] until it returns true or [timeoutMs] elapses.
      */
     private suspend fun waitUntil(
         timeoutMs: Long = 2_000,

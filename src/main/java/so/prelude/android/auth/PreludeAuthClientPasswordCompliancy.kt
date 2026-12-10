@@ -2,43 +2,16 @@ package so.prelude.android.auth
 
 import so.prelude.android.auth.http.PasswordCompliancyResponse
 
-/*
- * Password-compliancy surface for [PreludeAuthClient].
- *
- * Three entry points:
- *
- *   - [getPasswordCompliancy] — fetch the server's configured rules.
- *   - [PreludePasswordCompliancy.validate] — pure local classifier;
- *     useful for typing UIs (live "your password is compliant" hint)
- *     where re-fetching the rules on every keystroke would be
- *     wasteful.
- *   - [validatePassword] — convenience that fetches + classifies in
- *     one call.
- *
- * The endpoint is unauthenticated — the rules are public configuration
- * — so the request runs without DPoP and without a bearer. Same
- * empty interceptor list as the OTP-start surface, for the same
- * reason.
- */
-
 /**
  * Fetch the server's configured password compliancy rules.
  *
- * `GET /v1/session/password/compliancy`. Unauthenticated: the rules
- * are public configuration, exposed so callers can render password-
- * input UIs that match exactly what the server will accept on
- * [loginWithPassword] and [changePassword].
+ * `GET /v1/session/password/compliancy`. Unauthenticated: the rules are public
+ * configuration, so callers can render password UIs that match what the server
+ * accepts on [loginWithPassword] and [changePassword].
  *
- * The request runs with no interceptors — no DPoP, no auto-refresh,
- * no bearer. Sending a DPoP proof against an unauthenticated route
- * would leak the device's `jkt` into the anti-fraud audit log
- * against an unauthenticated identity, same caveat as
- * [loginWithPassword]'s first hop.
- *
- * The request is bodyless and ships without a `Content-Type` header
- * — strict proxies reject a `Content-Type` on a bodyless request.
- * [PreludeAuthClient.buildSessionRequest] handles this when the
- * `method` argument is anything other than `"POST"`.
+ * The request runs with no interceptors (no DPoP, auto-refresh or bearer): a
+ * DPoP proof on an unauthenticated route would leak the device's `jkt` into the
+ * anti-fraud audit log, as on [loginWithPassword]'s first hop.
  *
  * Throws the standard transport hierarchy
  * ([PreludeAuthError.Network], [PreludeAuthError.Timeout]),
@@ -69,14 +42,9 @@ suspend fun PreludeAuthClient.getPasswordCompliancy(): PreludePasswordCompliancy
 
 /**
  * Validate a candidate [password] against the server's configured
- * compliancy rules. Convenience for UIs that don't already hold a
- * cached [PreludePasswordCompliancy] — fetches the rules in one round-
- * trip, then calls [PreludePasswordCompliancy.validate].
- *
- * Live-typing UIs that classify on every keystroke should call
- * [getPasswordCompliancy] once and reuse the result with
- * [PreludePasswordCompliancy.validate] instead — there's no need to
- * re-fetch public configuration per keystroke.
+ * compliancy rules: fetches the rules, then calls
+ * [PreludePasswordCompliancy.validate]. Live-typing UIs should call
+ * [getPasswordCompliancy] once and reuse the result instead.
  *
  * Throws the same errors as [getPasswordCompliancy].
  */

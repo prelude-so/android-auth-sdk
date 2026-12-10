@@ -12,20 +12,13 @@ import org.junit.Test
 import so.prelude.android.auth.http.HttpHeader
 
 /**
- * End-to-end OTP login → logout over the mocked network. Drives
- * the public surface ([startOTPLogin], [checkOTP], [logout]) so
- * the proof-attachment policy, token persistence, DPoP signing
- * on `/login/finalize` and `/revoke`, and the store wipe all
- * participate in a single test. Small inter-stage pauses
- * approximate real-world inter-network latency; if any future
- * state machine quietly races, the delay widens the window
- * enough for the race to surface.
+ * End-to-end OTP login → logout over the mocked network, through the public
+ * surface ([startOTPLogin], [checkOTP], [logout]). Small inter-stage pauses
+ * widen the window for a quiet race to surface.
  *
- * `runBlocking` (real dispatchers) is intentional — the auth
- * stack hops through `Dispatchers.IO` inside its interceptor
- * chain and inflight-coordinator, and mixing virtual time with
- * a real dispatcher makes coroutine-interleaving assertions
- * fragile (see [LogoutTests] for the same reasoning).
+ * `runBlocking` (real dispatchers) is intentional: the auth stack hops through
+ * `Dispatchers.IO`, and virtual time makes interleaving assertions fragile
+ * (see [LogoutTests]).
  */
 class OtpLoginLogoutE2ETest {
     // payload: {"sub":"user-1"}

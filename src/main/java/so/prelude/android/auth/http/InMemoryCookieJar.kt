@@ -11,24 +11,13 @@ import kotlin.concurrent.withLock
  * Process-lifetime [CookieJar] used by the default [OkHttpSession].
  *
  * Required for the OTP login flow: `POST /v1/session/otp` sets a
- * `Set-Cookie: verification=…` header that the matching `POST
- * /v1/session/otp/check` reads to identify the in-flight challenge.
- * `OkHttpClient.Builder` defaults to [CookieJar.NO_COOKIES], which
- * silently drops the cookie and turns the second hop into a 401.
+ * `verification` cookie that `POST /v1/session/otp/check` reads to identify the
+ * in-flight challenge. OkHttp's default [CookieJar.NO_COOKIES] drops it and
+ * turns the second hop into a 401.
  *
- * The implementation is intentionally minimal:
- *
- *   - cookies are partitioned by host (the server only issues
- *     domain-scoped cookies for its own host),
- *   - duplicates by name are replaced on save,
- *   - expired cookies are pruned lazily on save,
- *   - `loadForRequest` filters via [Cookie.matches] so `Path`,
- *     `Domain`, and `Secure` constraints are honoured.
- *
- * Cookies live in memory only — fine for the verification cookie, which
- * is short-lived and tied to a single login attempt. A long-lived
- * persistent jar would need to use disk storage and consider
- * cross-process invalidation; out of scope here.
+ * Cookies are partitioned by host, replaced by name on save, pruned lazily when
+ * expired, and filtered on load via [Cookie.matches]. Memory only: the
+ * verification cookie is short-lived and tied to one login attempt.
  */
 internal class InMemoryCookieJar : CookieJar {
     private val byHost = ConcurrentHashMap<String, MutableList<Cookie>>()
@@ -70,11 +59,9 @@ internal class InMemoryCookieJar : CookieJar {
     }
 
     /**
-     * Wipe every cookie scoped to [host]. Called from
-     * `clearAllStores` so a logout / revoke leaves no
-     * server-set markers (e.g. `verification`, `did`) behind for
-     * the next login flow on the same client. Idempotent — a host
-     * with no bucket is a no-op.
+     * Wipe every cookie scoped to [host], so a logout / revoke leaves no
+     * server-set markers (e.g. `verification`, `did`) for the next login.
+     * A host with no bucket is a no-op.
      */
     internal fun clear(host: String) {
         val lock = locks[host] ?: return

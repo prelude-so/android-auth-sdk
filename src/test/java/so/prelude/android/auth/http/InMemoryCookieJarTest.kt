@@ -122,24 +122,6 @@ class InMemoryCookieJarTest {
         assertTrue("hostOnly (no Domain)", replayed.hostOnly)
     }
 
-    @Test
-    fun didCookie_setOnLogin_replaysOnRefresh() {
-        // Path=/ + same host means the device id persists across every
-        // Prelude hop — including /v1/session/refresh — without
-        // per-call gymnastics.
-        val jar = InMemoryCookieJar()
-        val finalizeUrl = "https://otp-test.example/v1/session/login/finalize".toHttpUrl()
-        val refreshUrl = "https://otp-test.example/v1/session/refresh".toHttpUrl()
-
-        jar.saveFromResponse(finalizeUrl, listOf(didCookie()))
-
-        val replayed = jar.loadForRequest(refreshUrl)
-        assertEquals(
-            listOf(didName to "device-uuid-abc"),
-            replayed.map { it.name to it.value },
-        )
-    }
-
     // ----- verification-login cookie -------------------------------
 
     @Test

@@ -10,34 +10,19 @@ import so.prelude.android.auth.http.RefreshTokenResponse
 import so.prelude.android.auth.http.WIRE_JSON
 import so.prelude.android.auth.store.RefreshTokenRecord
 
-/*
- * Shared finalize-login helper for [PreludeAuthClient].
- *
- * Every login surface (OTP, password, OAuth, migration, sign-up)
- * funnels through this single helper to exchange a challenge token
- * for an access token, persist the rotated refresh token, and return
- * the authenticated user. Lives in its own file because it is shared
- * across all login methods, not owned by any one of them.
- */
-
 /**
  * Exchange a challenge token for an access token, persist the issued
- * refresh token, and return the authenticated user.
+ * refresh token, and return the authenticated user. Shared by every
+ * login surface.
  *
- * Shared helper for every login surface (OTP today, more on the way).
+ * The rotated refresh token is written **before** the access token, as
+ * in refresh.
  *
- * Persistence ordering matches refresh: rotated refresh token is
- * written **before** the access token, so a disk failure here doesn't
- * leave us with a fresh access token alongside a stale refresh on
- * disk.
- *
- * Logout-during-finalize race: the [PreludeAuthClient.sessionEpoch]
- * guard pairs with the one in [doRefresh]. Capture the epoch at entry,
- * then re-check after the network call and JWT decode but **before**
- * any store mutation — a [logout] that bumped the counter mid-flight
- * has already wiped the stores we'd be about to write to, and we
- * surface as [PreludeAuthError.Unauthorized] instead of resurrecting a
- * session the caller just revoked.
+ * The [PreludeAuthClient.sessionEpoch] guard pairs with the one in
+ * [doRefresh]: it is re-checked after the network call and JWT decode
+ * but **before** any store mutation. A [logout] mid-flight surfaces as
+ * [PreludeAuthError.Unauthorized] instead of resurrecting a revoked
+ * session.
  *
  * @param codeVerifier PKCE verifier matching the `code_challenge`
  *   sent at the start of the flow; `null` when the flow didn't bind
@@ -51,8 +36,6 @@ import so.prelude.android.auth.store.RefreshTokenRecord
 internal suspend fun PreludeAuthClient.finalizeLogin(
     challengeToken: String,
     codeVerifier: String? = null,
-    // Epoch guard: captured before the network call, re-checked before
-    // any store mutation. Pairs with the bump inside `logout()`.
     startEpoch: Long = sessionEpoch.get(),
 ): PreludeUser {
     // Carry over a refresh token from a previous session, if any, so the
@@ -84,27 +67,18 @@ internal suspend fun PreludeAuthClient.finalizeLogin(
         )
 
     if (body.accessToken.isEmpty()) {
-        // 200 with an empty access token — defensive guard against a
-        // backend regression. Surface as `Generic` (not `RefreshFailed`):
-        // this isn't a refresh, and the auto-refresh interceptor isn't
-        // on the chain to swallow it.
+        // `Generic`, not `RefreshFailed`: this isn't a refresh.
         throw PreludeAuthError.Generic(
             code = "missing_access_token",
             displayMessage = "login/finalize response did not include an access token",
         )
     }
 
-    // Epoch guard: a [logout] that landed while /login/finalize was
-    // in flight has already wiped the stores we're about to write.
-    // Surface as `Unauthorized` so the caller treats it like a
-    // revoked session rather than a successful login.
     if (sessionEpoch.get() != startEpoch) {
         throw PreludeAuthError.Unauthorized("session revoked during login")
     }
 
-    // Persist the initial refresh token verbatim. `/login/finalize`
-    // returns the rotated token via the `X-Refresh-Token` header, not
-    // in the body — same shape as `/refresh`.
+    // `/login/finalize` returns the token in the `X-Refresh-Token` header, not the body.
     val refreshToken = http.headers[HttpHeader.REFRESH_TOKEN]
     if (!refreshToken.isNullOrEmpty()) {
         val refreshExpiresAt = http.headers[HttpHeader.REFRESH_TOKEN_EXPIRES_AT]

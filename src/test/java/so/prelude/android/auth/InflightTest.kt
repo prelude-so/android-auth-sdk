@@ -25,19 +25,13 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Unit tests for [Inflight].
  *
- * The class encodes the dedup contract for [PreludeAuthClient.refresh]:
- * concurrent callers share one round-trip, the slot clears synchronously
- * with completion, the precheck short-circuits a just-finished refresh.
+ * Pins the dedup contract for [PreludeAuthClient.refresh]: concurrent
+ * callers share one round-trip, the slot clears synchronously with
+ * completion, and the precheck short-circuits a just-finished refresh.
+ * Refresh tokens are single-use, so a break here burns credentials.
  *
- * Refresh tokens are single-use, so a regression in any of these
- * properties is a credentials-burning bug — worth keeping the coverage
- * tight.
- *
- * Tests run under [runBlocking] (real dispatchers) rather than
- * [kotlinx.coroutines.test.runTest] because [Inflight] internally
- * dispatches to its own [Dispatchers.IO]-backed scope; mixing virtual
- * time with a real dispatcher makes assertions about coroutine
- * interleaving fragile.
+ * Uses [runBlocking] rather than [kotlinx.coroutines.test.runTest]
+ * because [Inflight] dispatches to its own [Dispatchers.IO] scope.
  */
 class InflightTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -60,9 +54,7 @@ class InflightTest {
     @Test
     fun runOrJoin_concurrentCallers_shareOneRound() =
         runBlocking {
-            // The dedup contract: N callers in flight at once → block runs
-            // once, all N receive the same value. A regression here would
-            // cause the SDK to spend the single-use refresh token N times.
+            // N callers in flight at once → block runs once, all N get the same value.
             val inflight = mkInflight<Int>()
             val invocations = AtomicInteger()
             val gate = CompletableDeferred<Unit>()
@@ -75,10 +67,6 @@ class InflightTest {
                             inflight.runOrJoin(
                                 block = {
                                     invocations.incrementAndGet()
-                                    // Signal the test loop that the block is
-                                    // actually running — without this, "the
-                                    // task was started before we released the
-                                    // gate" is timing-sensitive.
                                     started.complete(Unit)
                                     gate.await()
                                     42
@@ -86,9 +74,6 @@ class InflightTest {
                             )
                         }
                     }
-                // Wait for the in-flight task to actually be running, so
-                // the remaining 7 callers definitively race onto the same
-                // slot rather than each starting their own.
                 started.await()
                 gate.complete(Unit)
                 val results = deferreds.map { it.await() }
@@ -130,9 +115,7 @@ class InflightTest {
             repeat(iterations) {
                 val inflight = mkInflight<String>()
 
-                // Stage 1: a burst of concurrent failing callers. Drives
-                // the cleanup hazard window the buggy implementation was
-                // vulnerable to.
+                // Stage 1: a burst of concurrent failing callers.
                 coroutineScope {
                     (1..concurrent)
                         .map {
@@ -148,10 +131,8 @@ class InflightTest {
                         }.forEach { it.await() }
                 }
 
-                // Stage 2: a follow-up sequential caller MUST start a
-                // fresh task. If the slot is still latched on Stage 1's
-                // failed deferred, this caller's block won't run and the
-                // counter stays at zero — the regression signature.
+                // Stage 2: a follow-up caller MUST start a fresh task; if the slot
+                // is still latched on the failed deferred, its block never runs.
                 val freshRan = AtomicBoolean(false)
                 try {
                     inflight.runOrJoin(
@@ -295,10 +276,8 @@ class InflightTest {
 
                 internalMutex.lock()
                 try {
-                    // Cancel just the inflight scope's children (leaving
-                    // the scope itself alive so the follow-up call below
-                    // can start a fresh task). The cancelled task's
-                    // finally now races against our held mutex.
+                    // Cancel only the children: the scope must stay alive for the
+                    // follow-up call.
                     privateScope.coroutineContext.cancelChildren()
                     kotlinx.coroutines.delay(50)
                 } finally {
@@ -338,10 +317,7 @@ class InflightTest {
     @Test
     fun joinIfRunning_withNoTask_returnsImmediately() =
         runBlocking {
-            // Logout uses joinIfRunning to drain a possibly-in-flight
-            // refresh before snapshotting. With no task in flight there
-            // is nothing to await, and the call must return promptly
-            // rather than block.
+            // With no task in flight the call must return promptly.
             val inflight = mkInflight<String>()
             inflight.joinIfRunning() // returns without throwing
         }
@@ -399,10 +375,8 @@ class InflightTest {
             val started = CompletableDeferred<Unit>()
 
             coroutineScope {
-                // Unnamed for the same reason as in the awaitsCompletion
-                // test: a trailing `runner.await()` would surface an
-                // `Any`-typed value (try-as-Int / catch-as-Unit) through
-                // the test method's return type, which JUnit 4 rejects.
+                // Unnamed: a trailing `runner.await()` would make the test return
+                // a non-Unit value, which JUnit 4 rejects.
                 async {
                     try {
                         inflight.runOrJoin(block = {
@@ -452,9 +426,7 @@ class InflightTest {
                 started.await()
 
                 val joiner = async { inflight.joinIfRunning() }
-                // Give the joiner a tick to suspend on `task.await()`,
-                // otherwise we'd cancel before it ever entered the try
-                // block and the assertion would be vacuous.
+                // Let the joiner suspend first, or the assertion is vacuous.
                 kotlinx.coroutines.yield()
                 joiner.cancelAndJoin()
                 assertTrue(
@@ -469,9 +441,7 @@ class InflightTest {
     // MARK: - replace
 
     /**
-     * `replace` on an empty slot is just `runOrJoin` — install our
-     * task and return its result. Nobody to drain. The simplest
-     * possible cut-through path.
+     * `replace` on an empty slot installs its task and returns the result.
      */
     @Test
     fun replace_emptySlot_runsBlock_andReturnsResult() =
@@ -532,11 +502,8 @@ class InflightTest {
         }
 
     /**
-     * After `replace` installs its task, concurrent `runOrJoin`
-     * callers join it instead of starting their own — the standard
-     * slot-sharing semantics. In step-up terms: a `refresh()` racing
-     * a stepup post-completion refresh piggybacks on the scoped
-     * refresh and observes the same scoped result.
+     * After `replace` installs its task, concurrent `runOrJoin` callers
+     * join it instead of starting their own.
      */
     @Test
     fun replace_installedTask_isJoinedByConcurrentRunOrJoin() =
@@ -558,9 +525,6 @@ class InflightTest {
                     }
                 replaceStarted.await()
 
-                // Three concurrent runOrJoin callers — all must join
-                // the in-flight replace and observe `99`, not start a
-                // fresh task that runs the block again.
                 val joiners =
                     (0 until 3).map {
                         async { inflight.runOrJoin { error("must not start a new task") } }
@@ -579,10 +543,8 @@ class InflightTest {
         }
 
     /**
-     * When the in-flight task fails, `replace` swallows the failure
-     * (it's not its task's outcome — only the slot occupancy
-     * matters) and runs its own block. The drain is for ordering,
-     * not for surfacing the prior task's result.
+     * When the in-flight task fails, `replace` swallows the failure and
+     * runs its own block: the drain is for ordering only.
      */
     @Test
     fun replace_drainSwallowsInFlightFailure_thenRunsBlock() =
@@ -640,10 +602,7 @@ class InflightTest {
                 started.await()
 
                 val replacer = async { inflight.replace { 42 } }
-                // Give `replace` a tick to enter the drain loop and
-                // suspend on `existing.await()`, otherwise we'd cancel
-                // before it ever entered the try block and the assertion
-                // would be vacuous.
+                // Let `replace` suspend in the drain loop first, or the assertion is vacuous.
                 kotlinx.coroutines.yield()
                 replacer.cancel()
                 replacer.join()

@@ -92,10 +92,7 @@ class PasswordCompliancyTests {
     @Test
     fun getPasswordCompliancy_doesNotMutateAccessCache_orHitRefresh() =
         runBlocking {
-            // Pre-warm access-token cache + refresh-token store with
-            // recognisable values, fetch compliancy, then assert both stores
-            // are byte-identical and `/refresh` never fired. Reads from a
-            // public-config endpoint must not touch session state.
+            // A public-config read must not touch session state.
             val seededAccessToken =
                 "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.sig"
             val fixture = Fixture.make()
@@ -379,10 +376,7 @@ class PasswordCompliancyTests {
     @Test
     fun validatePassword_fetchesCompliancy_andAppliesIt() =
         runBlocking {
-            // The client-bound convenience must (1) round-trip
-            // `/password/compliancy` and (2) pass the parsed rules to
-            // the pure classifier — same observable result as calling
-            // both in sequence by hand.
+            // Must equal calling the fetch and the pure classifier in sequence.
             val fixture = Fixture.make()
             fixture.http.install(
                 "/v1/session/password/compliancy",

@@ -75,10 +75,7 @@ class RequestStepUpAuthTest {
     @Test
     fun requestStepUp_401_triggersRefresh_andRetriesWithFreshBearer() =
         runBlocking {
-            // /stepup/request is on the protected surface — a 401 driven by
-            // a stale bearer must be silently recovered: AutoRefresh
-            // invalidates the cache, refreshes, then replays the request
-            // with the rotated bearer.
+            // A 401 from a stale bearer must be recovered: refresh, then replay with the rotated bearer.
             val rotatedAccessToken =
                 "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEiLCJzaWQiOiJzZXNzLTIifQ.sig"
             val rotatedRefreshOk =
@@ -153,10 +150,7 @@ class RequestStepUpAuthTest {
                 "/v1/session/stepup/request" to StepUpFixtures.apiError("unauthorized", status = 401),
                 "/v1/session/refresh" to rotatedRefreshOk,
             )
-            // Gate /refresh so the second racer arrives in the Inflight
-            // slot before the first releases — without this the first
-            // can complete its retry before the second's intercept even
-            // sees its 401, and the dedup window never opens.
+            // The gate keeps the first racer from finishing before the second joins.
             fixture.http.installGate("/v1/session/refresh")
             // Hold both first hits at the stub: otherwise the second caller
             // can send after the swap below and get the success response,

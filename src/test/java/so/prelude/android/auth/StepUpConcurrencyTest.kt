@@ -60,10 +60,7 @@ class StepUpConcurrencyTest {
                         fixture.client.submitStepUpOTP(challenge, code = "123456")
                     }
 
-                // Release; vanilla refresh completes (refresh-v1 →
-                // refresh-v2), drain returns, post-completion refresh
-                // runs (refresh-v2 → refresh-v3). Install a second canned
-                // response so the second /refresh succeeds.
+                // Second canned response for the post-completion /refresh (v2 → v3).
                 fixture.http.install(
                     "/v1/session/refresh",
                     StepUpFixtures.refreshOk(refreshToken = "refresh-v3"),

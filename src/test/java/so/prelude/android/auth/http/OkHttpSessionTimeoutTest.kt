@@ -6,10 +6,8 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
 /**
- * Regression: `timeout` passed to the public [PreludeAuthClient]
- * constructor must reach the underlying [OkHttpClient]. Previously
- * the field was stored but never wired, so callers asking for a
- * 30s budget silently inherited OkHttp's 10s default.
+ * `timeout` passed to the public [PreludeAuthClient] constructor must
+ * reach the underlying [OkHttpClient].
  */
 class OkHttpSessionTimeoutTest {
     @Test
