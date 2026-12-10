@@ -24,12 +24,8 @@ import so.prelude.android.auth.dpop.decodeJwtJti
  *     keystore so one-shot proofs after the regular interceptor's
  *     first retry are pre-corrected.
  *
- * @param keyStore source of the existing DPoP keypair.
- * @param domain key namespace for this client.
- * @param challengeToken the JWT issued by the server's step-up
- *   endpoint. Its `jti` is bound into the proof.
- * @param hostOverride canonical authority for the `htu` claim;
- *   see [DPoPInterceptor] for semantics.
+ * @param hostOverride canonical authority for the `htu` claim; see
+ *   [DPoPInterceptor].
  */
 internal class ChallengeDPoPInterceptor(
     private val keyStore: DPoPKeyStore,

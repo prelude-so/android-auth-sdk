@@ -4,6 +4,12 @@ Notable changes to the Prelude Android Auth SDK (`so.prelude.android:auth-sdk`).
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.10.2] - 2026-12-10
+
+### Changed
+- The SDK offers the post-quantum TLS key exchange `X25519MLKEM768`
+  when the phone's system TLS module supports it.
+
 ## [0.10.1] - 2026-11-29
 
 ### Added

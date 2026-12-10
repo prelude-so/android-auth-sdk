@@ -17,11 +17,10 @@ import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Regression: when `hostOverride` is set, [PreludeAuthClient.domain]
- * diverges from `baseUrl.host`. The cookie jar buckets by request URL
- * host, so the wipe in [clearAllStores] must key on `baseUrl.host` —
- * not [domain] — otherwise server-set cookies (`verification`, `did`)
- * survive logout / revoke.
+ * With `hostOverride` set, [PreludeAuthClient.domain] diverges from
+ * `baseUrl.host`. The cookie jar buckets by request URL host, so the wipe
+ * in [clearAllStores] must key on `baseUrl.host`, or server-set cookies
+ * (`verification`, `did`) survive logout / revoke.
  */
 class ClearAllStoresCookieJarTest {
     private val baseUrl = URL("https://localhost")

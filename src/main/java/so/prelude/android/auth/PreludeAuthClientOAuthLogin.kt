@@ -13,12 +13,6 @@ import so.prelude.android.auth.http.WIRE_JSON
 import java.net.MalformedURLException
 import java.net.URL
 
-/*
- * OAuth web-login surface for [PreludeAuthClient]: the lower-level
- * initiate/finalize pair, for callers that present the provider page
- * themselves. Kept browser-dependency-free so this surface stays small.
- */
-
 /** Identity providers supported for OAuth login. */
 enum class OAuthProvider(
     internal val wireValue: String,

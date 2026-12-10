@@ -38,10 +38,7 @@ class RefreshClientTest {
     @Test
     fun refresh_reusesCachedDPoPNonce_andDoesNotTriggerChallenge() =
         runBlocking {
-            // Seed: a refresh token + a DPoP nonce harvested from a prior
-            // hop (e.g. /login/finalize). With both in place, `/refresh`
-            // must include the cached nonce in its proof and skip the
-            // server's `use_dpop_nonce` 401 round-trip.
+            // `/refresh` must include the cached nonce and skip the `use_dpop_nonce` 401 round-trip.
             val fixture = Fixture.make()
             fixture.keyStore.getOrCreate(fixture.domain)
             fixture.keyStore.setNonce(fixture.domain, "nonce-from-finalize")
@@ -102,10 +99,7 @@ class RefreshClientTest {
     @Test
     fun refresh_rotatesToken_persistsAndReusesOnNextCall() =
         runBlocking {
-            // Single-use refresh tokens: each successful /refresh mints
-            // v_n and revokes v_{n-1} server-side. The SDK must persist
-            // the rotated value AND ship it on the next call — otherwise
-            // the server 401s on the now-revoked v_{n-1}.
+            // Each /refresh revokes the previous token: the rotated value must be persisted and sent next.
             val fixture = Fixture.make()
             fixture.keyStore.getOrCreate(fixture.domain)
             fixture.refreshTokenStore.set(

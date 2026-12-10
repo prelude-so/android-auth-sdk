@@ -14,22 +14,15 @@ import java.util.UUID
  * Payload: `{"jti","htm","htu","iat"}` plus optional `nonce`.
  * Signature: ES256 over `base64url(header).base64url(payload)`.
  *
- * @param key the per-domain DPoP keypair handle. Public key is
- *   embedded in the header `jwk`; private key is used to sign.
- * @param method HTTP method (`GET`, `POST`, …).
- * @param url the request target URL — used as `htu` verbatim. The
- *   caller (the DPoP interceptor) is responsible for shaping this to
- *   match RFC 9449 § 4.2 (no query, no fragment) and applying any
+ * @param url the request target URL, used as `htu` verbatim. The caller
+ *   shapes it to match RFC 9449 § 4.2 (no query, no fragment) and applies any
  *   `Host:` override; see `dpopHtu(...)` in the http package.
- * @param nonce server-issued freshness token; omit on the first
- *   request to a fresh domain or for one-shot challenge proofs.
- * @param jti unique identifier for the proof. Caller may pin this
- *   to a challenge token's `jti` to prove ownership in step-up
- *   flows; otherwise a random UUID is generated.
- * @param now timestamp source. Injectable for tests.
- * @param clockSkewMs `serverTime - localTime` in ms. Added to
- *   `iat` so the claim lands in the server's frame when the device
- *   clock has drifted. Default `0` keeps existing callers compiling.
+ * @param nonce server-issued freshness token; omit on the first request to a
+ *   fresh domain or for one-shot challenge proofs.
+ * @param jti unique identifier; pin it to a challenge token's `jti` to prove
+ *   ownership in step-up flows, otherwise a random UUID is generated.
+ * @param clockSkewMs `serverTime - localTime` in ms, added to `iat` so the
+ *   claim lands in the server's frame when the device clock has drifted.
  */
 internal fun createDPoPProof(
     key: DPoPKey,

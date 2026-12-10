@@ -159,10 +159,8 @@ private fun JsonElement.toPreludeJSONValue(): PreludeJSONValue =
                     PreludeJSONValue.Str(content)
                 }
 
-                // Bools precede integers so `true` / `false` aren't coerced to `1` / `0`.
-                // Integers precede doubles so 64-bit ids (above Double's safe-int
-                // threshold of 2^53) keep their precision instead of being silently
-                // rounded.
+                // Bools precede integers (no `true` -> `1`); integers precede doubles
+                // so 64-bit ids above 2^53 keep their precision.
                 else -> {
                     booleanOrNull?.let { PreludeJSONValue.Bool(it) }
                         ?: longOrNull?.let { PreludeJSONValue.Int(it) }

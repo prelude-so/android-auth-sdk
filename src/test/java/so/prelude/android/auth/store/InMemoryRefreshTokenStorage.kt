@@ -2,15 +2,7 @@ package so.prelude.android.auth.store
 
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * In-memory [RefreshTokenStorage] for unit tests.
- *
- * Vanilla Android library unit tests have no [android.content.Context]
- * unless Robolectric is on the classpath, so the production
- * [SharedPreferencesRefreshTokenStorage] can't be exercised in plain
- * JUnit. This double covers the same surface in a few lines, paired
- * with [InMemoryAccessTokenStorage].
- */
+/** In-memory [RefreshTokenStorage] for unit tests, paired with [InMemoryAccessTokenStorage]. */
 internal class InMemoryRefreshTokenStorage : RefreshTokenStorage {
     private val rows = ConcurrentHashMap<String, String>()
 
@@ -28,11 +20,7 @@ internal class InMemoryRefreshTokenStorage : RefreshTokenStorage {
     }
 }
 
-/**
- * A [RefreshTokenStorage] that delegates to an inner backend but can
- * be told to throw on `read`, `write`, or `delete`. Used by failure-
- * mode tests that exercise corrupt blobs and disk faults.
- */
+/** A [RefreshTokenStorage] that can be told to throw on `read`, `write`, or `delete`. */
 internal class FailingRefreshTokenStorage(
     private val inner: RefreshTokenStorage,
 ) : RefreshTokenStorage {

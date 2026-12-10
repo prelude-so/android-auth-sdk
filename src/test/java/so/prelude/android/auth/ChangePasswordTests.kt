@@ -25,37 +25,25 @@ import so.prelude.android.auth.store.RefreshTokenRecord
 /**
  * Unit tests for the change-password surface (`changePassword`).
  *
- * Each test spins up a [Fixture], installs canned HTTP responses
- * keyed by path, exercises the public client API, and asserts on
- * side-effects (recorded request shape, the access-token cache,
- * the refresh-token store).
- *
- * Uses [runBlocking] (real dispatchers) for the same reason as the
- * OTP / password / step-up suites — the interceptor chain hops
- * through `withContext(Dispatchers.IO)`, and mixing virtual time
- * with a real dispatcher makes assertions about suspending state
- * mutations fragile.
+ * Uses [runBlocking] (real dispatchers): the interceptor chain hops
+ * through `withContext(Dispatchers.IO)`, and mixing virtual time with a
+ * real dispatcher makes assertions fragile.
  */
 class ChangePasswordTests {
-    // Well-formed unsigned JWT carrying `sub = user-1`. The decoder
-    // only parses the payload, so this is enough to round-trip a
-    // profile and compute a finite expiry.
+    // Unsigned JWT; the decoder only parses the payload.
     // payload: {"sub":"user-1","sid":"sess-1"}
     private val scopedAccessToken =
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEiLCJzaWQiOiJzZXNzLTEifQ.sig"
 
-    // Distinct token used by the post-success refresh — different
-    // from [scopedAccessToken] so the cache assertion proves the
-    // refresh actually overwrote the cached value.
+    // Differs from [scopedAccessToken] so the cache assertion proves the
+    // refresh overwrote it.
     // payload: {"sub":"user-1","sid":"sess-1","scope":""}
     private val unscopedAccessToken =
         "eyJhbGciOiJIUzI1NiJ9." +
             "eyJzdWIiOiJ1c2VyLTEiLCJzaWQiOiJzZXNzLTEiLCJzY29wZSI6IiJ9.sig"
 
-    // Used in the drain race test as the result of the *vanilla*
-    // refresh that loses the race — distinct payload so the final
-    // cache state can prove the post-drain bookkeeping refresh
-    // overwrote it. payload:
+    // Result of the *vanilla* refresh that loses the race in the drain test.
+    // payload:
     // {"sub":"user-1","sid":"sess-1","scope":"prld:pwd:write"}
     private val raceLostScopedAccessToken =
         "eyJhbGciOiJIUzI1NiJ9." +
@@ -64,12 +52,9 @@ class ChangePasswordTests {
     private val baseEpoch: Long = 1_700_000_000L
 
     /**
-     * Pre-populate the fixture so the protected
-     * `/me/password/reset` call has a usable session — DPoP key
-     * materialised, refresh token on file, and a still-valid cached
-     * access token (otherwise the auto-refresh interceptor would
-     * preemptively kick a refresh of its own and confuse the
-     * post-success assertions).
+     * Gives `/me/password/reset` a usable session. The access token must be
+     * still valid, or the auto-refresh interceptor would refresh on its own
+     * and confuse the post-success assertions.
      */
     private fun Fixture.prePopulate(refreshToken: String = "refresh-v1") {
         keyStore.getOrCreate(domain)
@@ -118,10 +103,6 @@ class ChangePasswordTests {
     @Test
     fun changePassword_success_invalidatesCache_andRefreshes() =
         runBlocking {
-            // Verifies the full happy-path sequence: POST the new
-            // password, drain any in-flight refresh (no-op here), and
-            // run the bookkeeping refresh that mints a fresh (unscoped)
-            // access token. No thrown error.
             val fixture = Fixture.make()
             fixture.prePopulate()
             fixture.http.installAll(
@@ -142,9 +123,6 @@ class ChangePasswordTests {
                 fixture.http.requestCount("/v1/session/refresh"),
             )
 
-            // Cache holds the post-refresh (unscoped) token, not the
-            // scoped one we pre-populated. Proves the bookkeeping refresh
-            // overwrote it.
             val cached = fixture.accessTokenCache.getWithoutExpirationCheck(fixture.domain)
             assertNotNull("access token must be re-cached after refresh", cached)
             assertEquals(unscopedAccessToken, cached!!.accessToken)
@@ -171,10 +149,8 @@ class ChangePasswordTests {
             val body = req.bodyAsJson()
             assertEquals("hunter2!", body["password"]!!.jsonPrimitive.content)
 
-            // No `dispatch_id` on this surface — change-password is not
-            // a login surface, so no signals envelope is dispatched.
-            // Encoder skips the field entirely (encodeDefaults = false),
-            // so it should be absent rather than present-with-null.
+            // Not a login surface: no signals envelope, so `dispatch_id` is
+            // absent (encodeDefaults = false), not null.
             assertTrue(
                 "change-password body must not carry dispatch_id",
                 "dispatch_id" !in body,
@@ -351,10 +327,8 @@ class ChangePasswordTests {
             // failure didn't surface to the caller.
             assertEquals(1, fixture.http.requestCount("/v1/session/refresh"))
 
-            // Cache was invalidated BEFORE the failed refresh, so the
-            // expiration-checking accessor returns null. The raw entry
-            // is still observable via getWithoutExpirationCheck so the
-            // app can render the profile while the next refresh runs.
+            // Invalidated BEFORE the failed refresh; the raw entry stays
+            // readable via getWithoutExpirationCheck.
             assertNull(
                 "cache must read as expired after invalidate",
                 fixture.accessTokenCache.get(fixture.domain),
@@ -444,9 +418,6 @@ class ChangePasswordTests {
                 }
 
             try {
-                // Wait until the bookkeeping refresh has fired and is
-                // suspended on the gate. /me/password/reset has already
-                // returned by this point.
                 waitUntil { fixture.http.requestCount("/v1/session/refresh") >= 1 }
 
                 job.cancel()
@@ -486,10 +457,8 @@ class ChangePasswordTests {
             )
             fixture.http.installAll(
                 "/v1/session/me/password/reset" to StubHttpSession.Canned(statusCode = 204),
-                // Vanilla refresh response carries a still-scoped token
-                // (modelling the "processed before the server consumed
-                // the scope" race). We swap this for the unscoped
-                // response below before releasing the gate.
+                // Still-scoped token: the "processed before the server consumed
+                // the scope" race. Swapped for the unscoped response below.
                 "/v1/session/refresh" to
                     refreshOk(
                         accessToken = raceLostScopedAccessToken,
@@ -502,9 +471,6 @@ class ChangePasswordTests {
 
             coroutineScope {
                 val vanilla = async { fixture.client.refresh() }
-                // Wait until the vanilla refresh is in flight, blocked
-                // at the gate. Any later changePassword bookkeeping
-                // observes a non-null inflight slot and has to drain.
                 waitUntil { fixture.http.requestCount("/v1/session/refresh") >= 1 }
 
                 val changing =
@@ -554,8 +520,7 @@ class ChangePasswordTests {
     private fun okhttp3.Request.bodyAsJson(): JsonObject = Json.parseToJsonElement(bodyAsString()).jsonObject
 
     /**
-     * See [LogoutTests.waitUntil] / [StepUpTests.waitUntil] — same
-     * shape, copied here to keep each suite self-contained.
+     * Polls [predicate] until it returns `true` or [timeoutMs] elapses.
      */
     private suspend fun waitUntil(
         timeoutMs: Long = 2_000,
@@ -572,18 +537,13 @@ class ChangePasswordTests {
     @Test
     fun changePassword_success_clearsActiveStepUp() =
         runBlocking {
-            // The reset consumes any in-flight step-up; the handle must
-            // not survive a successful reset, otherwise an observer would
-            // see a stale challenge after the scope's been spent.
+            // The handle must not survive a successful reset.
             val fixture = Fixture.make()
             fixture.prePopulate()
             fixture.http.installAll(
                 "/v1/session/me/password/reset" to StubHttpSession.Canned(statusCode = 204),
                 "/v1/session/refresh" to refreshOk(),
             )
-            // Seed an active handle directly — the lifecycle through
-            // requestStepUp/submitStepUpOTP is covered by the step-up suite;
-            // here we only care about the post-reset clear.
             fixture.client.setActiveStepUp(
                 PreludeStepUpChallenge.blocked(requestedScope = "prld:pwd:write"),
             )

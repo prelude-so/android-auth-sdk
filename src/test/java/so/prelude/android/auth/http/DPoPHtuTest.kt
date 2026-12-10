@@ -31,9 +31,7 @@ class DPoPHtuTest {
     }
 
     /**
-     * Regression: previously [dpopHtu] did
-     * `request.url.newBuilder().host(hostOverride)`, which throws on a
-     * value containing `:port`. The override must accept `host:port`.
+     * The override must accept `host:port` (`HttpUrl.Builder.host` throws on it).
      */
     @Test
     fun replacesHostAndPortFromOverride_withPort() {

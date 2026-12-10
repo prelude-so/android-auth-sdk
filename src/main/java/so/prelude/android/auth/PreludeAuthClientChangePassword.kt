@@ -10,46 +10,6 @@ import so.prelude.android.auth.http.ChangePasswordRequestBody
 import so.prelude.android.auth.http.JSON_MEDIA_TYPE
 import so.prelude.android.auth.http.WIRE_JSON
 
-/*
- * Change-password surface for [PreludeAuthClient].
- *
- * One public entry point ([changePassword]) that posts the new
- * password against the authenticated session, then drops the
- * session-local `prld:pwd:write` scope by draining any racing
- * refresh, invalidating the cache, and minting a replacement
- * access token through the in-flight slot.
- *
- * The endpoint requires `prld:pwd:write` — obtain it via
- * [requestStepUp] + [submitStepUpOTP]. Sessions without that scope
- * surface as [PreludeAuthError.InsufficientScope] and the local
- * cache is left untouched (the change didn't land, so the scope
- * isn't actually spent).
- *
- * Post-success bookkeeping uses the same drain-and-replace shape as
- * [refreshAfterStepUp]:
- *
- *   1. The server consumes `prld:pwd:write` on a successful reset.
- *      A vanilla `refresh()` racing in [PreludeAuthClient.inflightRefresh]
- *      could have been processed *before* the server consumed the
- *      scope and would mint a still-scoped access token. Piggybacking
- *      on it via [Inflight.runOrJoin] would land that scoped token
- *      in the cache and resurrect the leak the bookkeeping is
- *      supposed to prevent. We drain the slot, then install our own
- *      task so any sibling [refresh] caller arriving after install
- *      piggybacks on the scope-dropping result instead.
- *
- *   2. Inside the installed task, [invalidateCache] runs *before*
- *      [doRefresh] so any post-drain cache write the vanilla refresh
- *      left behind is clobbered before we mint. Same pattern as
- *      [refreshAfterStepUp], for the same reason.
- *
- *   3. Failures inside the replace block are *non-fatal*: the
- *      password change already succeeded, and the auto-refresh
- *      interceptor will re-run the same refresh on the next
- *      protected call. Cancellation propagates so structured
- *      concurrency stays correct.
- */
-
 /**
  * Change the currently-authenticated user's password.
  *
@@ -67,15 +27,9 @@ import so.prelude.android.auth.http.WIRE_JSON
  * not land — the cache and refresh token are left as-is so the
  * original (still-scoped) bearer remains usable for a retry.
  *
- * The request runs through `[autoRefreshInterceptor, dpopInterceptor]`
- * (in that order — auto-refresh outermost so a 401-driven retry
- * re-signs with a fresh DPoP proof).
- *
- * The plaintext is wrapped in [RedactedString] so the caller's
- * stack frames and any structured logging can't accidentally leak
- * it. JVM `String`s can't be wiped, so the underlying bytes still
- * live on the heap until garbage collection — see [RedactedString]
- * for the full caveat.
+ * The plaintext is wrapped in [RedactedString] so stack frames and
+ * logging can't leak it. JVM `String`s can't be wiped — see
+ * [RedactedString] for the caveat.
  *
  * Throws on the request itself:
  *   - [PreludeAuthError.InsufficientScope] when the session lacks
@@ -126,9 +80,7 @@ suspend fun PreludeAuthClient.changePassword(newPassword: RedactedString) {
         setActiveStepUp(null)
     }
 
-    // Post-success only: the server consumed `prld:pwd:write` on a successful
-    // reset, so drop it locally too. On failure the scope is still live
-    // server-side and the cache must keep reflecting that.
+    // Post-success only: on failure the scope is still live server-side.
     refreshAfterClaimChange()
 }
 

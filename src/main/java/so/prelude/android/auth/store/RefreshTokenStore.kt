@@ -8,20 +8,12 @@ private val storeJson = Json { ignoreUnknownKeys = true }
 /**
  * Persistent store for refresh tokens, scoped by Prelude domain.
  *
- * Stateless on purpose: refresh tokens are read at most twice per
- * session (one `/refresh`, one `/revoke`), so an in-memory cache
- * would be all complexity and no upside. Every call routes through
- * [RefreshTokenStorage].
+ * Stateless on purpose: refresh tokens are read at most twice per session, so
+ * a cache would add complexity for no gain.
  *
- * Contract: only `finalizeLogin` (post-login) and `refresh()` (post-
- * rotation) write to this store; only `logout()` deletes from it.
- * Other call sites that happen to see an `X-Refresh-Token` response
- * header leave it alone — keeps the refresh-token lifecycle
- * (issued → rotated → revoked) reviewable in a single place.
- *
- * @param storage persistent backend. Production wires in
- *   [SharedPreferencesRefreshTokenStorage]; tests wire an in-memory
- *   double (or a failure-injecting wrapper).
+ * Contract: only `finalizeLogin` and `refresh()` write to this store; only
+ * `logout()` deletes from it. Other call sites that see an `X-Refresh-Token`
+ * response header leave it alone, keeping the lifecycle reviewable in one place.
  */
 internal class RefreshTokenStore(
     private val storage: RefreshTokenStorage,
@@ -30,10 +22,8 @@ internal class RefreshTokenStore(
      * Stored record for [domain], or `null` when none is persisted
      * or the blob can't be decoded.
      *
-     * A corrupt blob is treated as "no record" rather than
-     * surfacing an error: the only recovery path is a fresh login,
-     * so a decode failure here behaves identically to a missing
-     * row from the caller's perspective.
+     * A corrupt blob is treated as "no record": the only recovery is a fresh
+     * login, same as a missing row.
      */
     fun get(domain: String): RefreshTokenRecord? {
         val blob = storage.read(domain) ?: return null

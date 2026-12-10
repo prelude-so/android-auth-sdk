@@ -8,14 +8,8 @@ private const val PREFS_FILE = "so.prelude.auth.refresh"
 /**
  * Per-domain persistent backing for [RefreshTokenStore].
  *
- * Parallel to [AccessTokenStorage] — opaque key/value storage with
- * no JSON or domain-model awareness. Kept as a separate interface
- * so the refresh and access stores can evolve independently and so
- * tests can inject a per-store double without entangling fixtures.
- *
- * Production wires in [SharedPreferencesRefreshTokenStorage] (a
- * separate `SharedPreferences` file from the access-token cache);
- * tests use [InMemoryRefreshTokenStorage].
+ * Parallel to [AccessTokenStorage]: opaque key/value storage with no JSON or
+ * domain-model awareness.
  */
 internal interface RefreshTokenStorage {
     /** Read the persisted blob for [domain], or `null` if none. */
@@ -45,24 +39,16 @@ internal interface RefreshTokenStorage {
  * Production [RefreshTokenStorage] backed by app-private
  * [SharedPreferences].
  *
- * Stored in a dedicated prefs file (`so.prelude.auth.refresh`)
- * so refresh-token writes can't accidentally collide with the
- * access-token cache's keys, and so a future migration of either
- * store can move independently.
+ * Stored in a dedicated prefs file (`so.prelude.auth.refresh`), apart from
+ * the access-token cache's keys.
  *
- * The threat model matches the access-token cache: the refresh
- * token alone has no value to an attacker without the DPoP
- * keypair, which lives in the AndroidKeystore (StrongBox / TEE
- * when available) and isn't extractable. The Android per-app
- * sandbox prevents cross-app reads. The same argument that
- * justifies plaintext SharedPreferences for the access-token
- * blob applies here.
+ * Plaintext is acceptable for the same reason as the access token: the refresh
+ * token alone is useless without the non-extractable DPoP keypair in the
+ * AndroidKeystore, and the per-app sandbox prevents cross-app reads.
  *
- * Writes use [SharedPreferences.Editor.commit] (synchronous,
- * returns a success boolean) rather than `apply()` so a backend
- * rejection propagates as [TokenStoreError.StorageFailure]
- * — without that signal a refresh round-trip could rotate the
- * server-side token while leaving the device with a stale local
+ * Writes use [SharedPreferences.Editor.commit] rather than `apply()` so a
+ * backend rejection propagates as [TokenStoreError.StorageFailure]; otherwise a
+ * refresh could rotate the server-side token while the device keeps a stale
  * record (next refresh: 401, hard logout).
  */
 internal class SharedPreferencesRefreshTokenStorage(

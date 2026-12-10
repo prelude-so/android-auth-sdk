@@ -70,10 +70,7 @@ class OtpClientFinalizePersistenceTest {
     @Test
     fun checkOTP_finalizeAccessExpiry_isClockSkewAdjusted() =
         runBlocking {
-            // Server `Date` 60s behind the fixture clock. `timeDiffSec`
-            // picks up local - server = +60s and `storeAccessToken` adds
-            // it to the server-supplied `expires_at` so the cache compares
-            // correctly against the local clock.
+            // Server `Date` 60s behind the fixture clock: `timeDiffSec` = +60s.
             val fixture = Fixture.make()
             fixture.http.installAll(
                 "/v1/session/otp/check" to OtpFixtures.checkOkResponse(),

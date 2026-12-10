@@ -13,14 +13,8 @@ import kotlin.concurrent.withLock
 /**
  * Path-keyed [HttpSession] stub for client-level integration tests.
  *
- * Supports per-path *gates* — install a gate via [installGate] to make
- * `perform()` suspend on that path until [releaseGate] is called from
- * the test. Used by the logout / refresh-race suite to interleave
+ * Per-path *gates* ([installGate], [releaseGate]) let tests interleave
  * concurrent requests deterministically without sleeps.
- *
- * @see [install] to install a canned response per request path.
- * @see [recorded] to read back the requests issued by the client.
- * @see [installGate] to suspend a specific path until released.
  */
 internal class StubHttpSession : HttpSession {
     /** A single canned response, returned verbatim from [perform]. */
@@ -66,8 +60,7 @@ internal class StubHttpSession : HttpSession {
     /**
      * Install a gate on [path]. Subsequent [perform] calls for that
      * path record the request, then suspend until [releaseGate] is
-     * called for the same path. The canned response is delivered after
-     * release. Used to interleave concurrent requests deterministically.
+     * called for the same path. The canned response is delivered after release.
      */
     fun installGate(path: String) =
         lock.withLock {

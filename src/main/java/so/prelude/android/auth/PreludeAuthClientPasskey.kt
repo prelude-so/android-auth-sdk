@@ -16,14 +16,8 @@ import so.prelude.android.auth.http.WIRE_JSON
 import so.prelude.android.auth.passkey.CredentialManagerCeremony
 import so.prelude.android.auth.passkey.PasskeyCeremony
 
-/*
- * Passkey register + login surface for [PreludeAuthClient].
- *
- * The public entry points build a Credential Manager ceremony from
- * the caller's [Context] (an Activity, so the system can present the
- * sheet). The internal cores take an injected [PasskeyCeremony] so
- * the flows are testable without system UI.
- */
+// The public entry points take an Activity [Context] so the system can present
+// the sheet; the internal cores take an injected [PasskeyCeremony] for tests.
 
 // MARK: - Register
 

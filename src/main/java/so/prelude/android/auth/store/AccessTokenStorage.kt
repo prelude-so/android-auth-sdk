@@ -8,12 +8,8 @@ private const val PREFS_FILE = "so.prelude.auth.access"
 /**
  * Per-domain persistent backing for [AccessTokenCache].
  *
- * The cache owns JSON encoding and the storage-before-memory
- * ordering invariant; this abstraction is just opaque key/value
- * storage.
- *
- * Tests use [InMemoryAccessTokenStorage]; production wires in
- * [SharedPreferencesAccessTokenStorage].
+ * The cache owns JSON encoding and the storage-before-memory ordering
+ * invariant; this is just opaque key/value storage.
  */
 internal interface AccessTokenStorage {
     /** Read the persisted blob for [domain], or `null` if none. */
@@ -42,20 +38,13 @@ internal interface AccessTokenStorage {
  * Production [AccessTokenStorage] backed by app-private
  * [SharedPreferences].
  *
- * The access token alone has no value to an attacker without the DPoP
- * keypair, which lives in the AndroidKeystore (StrongBox / TEE when
- * available) and isn't extractable. The Android per-app sandbox
- * already prevents cross-app reads. This is the same threat-model
- * argument that justifies plaintext SharedPreferences for the DPoP
- * nonce in [so.prelude.android.auth.dpop.DPoPNonceStore]; it
- * applies equally to a token that is unusable on its own.
+ * Plaintext is acceptable: the access token alone is useless without the
+ * non-extractable DPoP keypair in the AndroidKeystore, and the per-app sandbox
+ * prevents cross-app reads.
  *
- * Writes use [SharedPreferences.Editor.commit] (synchronous, returns
- * a success boolean) rather than `apply()` so a backend rejection
- * propagates as [TokenStoreError.StorageFailure] — the cache
- * relies on that signal to preserve the storage-before-memory
- * ordering invariant. The `commit()` cost is negligible at
- * human-scale token write rates (login + refresh, not per-request).
+ * Writes use [SharedPreferences.Editor.commit] rather than `apply()` so a
+ * backend rejection propagates as [TokenStoreError.StorageFailure]; the cache
+ * relies on it for the storage-before-memory ordering invariant.
  */
 internal class SharedPreferencesAccessTokenStorage(
     context: Context,

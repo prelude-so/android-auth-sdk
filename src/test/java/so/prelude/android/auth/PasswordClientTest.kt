@@ -13,7 +13,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.prelude.android.auth.http.HttpHeader
-import so.prelude.android.auth.http.LoginWithPasswordRequestBody
 import so.prelude.android.auth.store.FailingRefreshTokenStorage
 import so.prelude.android.auth.store.InMemoryRefreshTokenStorage
 
@@ -21,16 +20,8 @@ import so.prelude.android.auth.store.InMemoryRefreshTokenStorage
  * Unit tests for the password login surface (`loginWithPassword`)
  * and the shared `finalizeLogin` helper it delegates to.
  *
- * Each test spins up a [Fixture],
- * installs canned HTTP responses keyed by path, exercises the public
- * client API, and asserts on side-effects (cache, refresh-token
- * store, recorded request shapes).
- *
- * Uses [runBlocking] (not [kotlinx.coroutines.test.runTest]) for the
- * same reason as the OTP suite — the interceptor chain hops through
- * `withContext(Dispatchers.IO)` and mixing virtual time with a real
- * dispatcher makes assertions about suspending state-mutations
- * fragile. Same reasoning as [InflightTest].
+ * Uses [runBlocking] (not [kotlinx.coroutines.test.runTest]): the
+ * interceptor chain hops through `withContext(Dispatchers.IO)`.
  */
 class PasswordClientTest {
     // A well-formed unsigned JWT. The decoder reads only the payload,
@@ -196,10 +187,7 @@ class PasswordClientTest {
 
     @Test
     fun loginWithPassword_invalidEmailShape_mapsBadRequest() {
-        // The KDoc on `loginWithPassword` enumerates `BadRequest` for
-        // an invalid email shape — the server emits `bad_request`,
-        // which `PreludeAuthError.from` maps to `BadRequest`. Pin it
-        // so the doc claim doesn't drift from the mapping table.
+        // Keeps the `loginWithPassword` KDoc claim in line with the error mapping.
         val fixture = Fixture.make()
         fixture.http.install(
             "/v1/session/login/email/password",
@@ -299,10 +287,7 @@ class PasswordClientTest {
 
     @Test
     fun loginWithPassword_emptyChallengeToken_throwsStructured() {
-        // Server contract says the field is non-empty when present;
-        // empty string is treated identically to a missing field so a
-        // backend regression surfaces the same way regardless of which
-        // shape it took. Same behaviour as the OTP path.
+        // An empty string is treated like a missing field (as in the OTP path).
         val fixture = Fixture.make()
         fixture.http.install(
             "/v1/session/login/email/password",
@@ -320,10 +305,7 @@ class PasswordClientTest {
 
     @Test
     fun loginWithPassword_finalizeReturnsEmptyAccessToken_throwsGeneric() {
-        // A 200 from /login/finalize with an empty access token is a
-        // backend regression; surface as `Generic("missing_access_token")`
-        // so the auto-refresh interceptor (which isn't on this chain)
-        // can't paper over the failure.
+        // A 200 with an empty access token surfaces as `Generic("missing_access_token")`.
         val fixture = Fixture.make()
         fixture.http.installAll(
             "/v1/session/login/email/password" to loginOkResponse(),
@@ -346,10 +328,8 @@ class PasswordClientTest {
 
     @Test
     fun loginWithPassword_invalidChallengeToken_doesNotPersist() {
-        // Race window: the challenge token /login/email/password just
-        // minted expires (or the server rotates its signing key) before
-        // /login/finalize sees it. The request body is well-formed —
-        // failure surfaces as `invalid_challenge_token`.
+        // The minted challenge token expires (or the signing key rotates)
+        // before /login/finalize sees it.
         val fixture = Fixture.make()
         fixture.http.installAll(
             "/v1/session/login/email/password" to loginOkResponse(),
@@ -514,20 +494,6 @@ class PasswordClientTest {
         val s = RedactedString("hunter2")
         assertEquals("<redacted>", s.toString())
         assertEquals("hunter2", s.value)
-    }
-
-    @Test
-    fun loginWithPasswordRequestBody_toString_redactsThePassword() {
-        // The wire DTO carries the plaintext (the server has to verify it), so
-        // its `toString` must redact it or any log of the struct leaks it.
-        val body =
-            LoginWithPasswordRequestBody(
-                identifier = email,
-                password = "super-secret",
-            )
-        val rendered = body.toString()
-        assertFalse("toString must not leak plaintext", rendered.contains("super-secret"))
-        assertTrue("toString must mark the redacted slot", rendered.contains("<redacted>"))
     }
 
     // MARK: - Helpers

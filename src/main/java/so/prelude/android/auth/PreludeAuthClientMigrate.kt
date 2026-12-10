@@ -10,11 +10,6 @@ import so.prelude.android.auth.http.JSON_MEDIA_TYPE
 import so.prelude.android.auth.http.MigrateRequestBody
 import so.prelude.android.auth.http.WIRE_JSON
 
-/*
- * Migration surface for [PreludeAuthClient]: exchange a legacy
- * bearer token for a Prelude session.
- */
-
 /**
  * Exchange a legacy bearer token for a Prelude session.
  *
@@ -50,12 +45,9 @@ import so.prelude.android.auth.http.WIRE_JSON
  */
 suspend fun PreludeAuthClient.migrate(options: MigrateOptions): PreludeUser {
     requireUnsealed()
-    // Already migrated: return the cached session without spending
-    // the legacy token again.
     accessTokenCache.get(domain)?.let { return makeUserForMigrate(it.accessToken) }
 
-    // A session exists but its access token expired: refresh it
-    // instead of spending the legacy token again.
+    // An expired access token is refreshed rather than spending the legacy token again.
     val hasSession = withContext(Dispatchers.IO) { !refreshTokenStore.get(domain)?.refreshToken.isNullOrEmpty() }
     if (hasSession) {
         val startEpoch = sessionEpoch.get()
@@ -107,8 +99,6 @@ private suspend fun PreludeAuthClient.doMigrate(token: String): PreludeUser {
 
     val challengeToken = response.challengeToken
     if (challengeToken.isNullOrEmpty()) {
-        // The server promises a challenge token on a 200 response;
-        // a structured error makes a regression actionable.
         throw PreludeAuthError.MissingChallengeToken(
             "Missing challenge token from migration response",
         )

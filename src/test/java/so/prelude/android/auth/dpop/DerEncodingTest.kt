@@ -116,11 +116,9 @@ class DerEncodingTest {
     }
 
     /**
-     * Regression: `MalformedSignature` must be a class, not an `object`.
-     * A shared singleton captures `fillInStackTrace` once at class-init,
-     * so every throw site reports the same stack and accumulates
-     * suppressed exceptions across unrelated callers (the same pattern
-     * `PreludeAuthError.Timeout` was fixed for).
+     * `MalformedSignature` must be a class, not an `object`: a singleton
+     * captures its stack trace once and accumulates suppressed exceptions
+     * across unrelated callers.
      */
     @Test
     fun malformedSignature_isFreshInstancePerThrow() {

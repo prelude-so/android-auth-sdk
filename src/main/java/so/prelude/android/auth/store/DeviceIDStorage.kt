@@ -6,10 +6,8 @@ import android.content.SharedPreferences
 private const val PREFS_FILE = "so.prelude.auth.device_id"
 
 /**
- * Per-domain persistent backing for [DeviceIDStore]. Opaque
- * key/value, no domain-model awareness — parallel to
- * [AccessTokenStorage] and [RefreshTokenStorage] so each store
- * can evolve independently.
+ * Per-domain persistent backing for [DeviceIDStore]: opaque key/value, parallel
+ * to [AccessTokenStorage] and [RefreshTokenStorage].
  */
 internal interface DeviceIDStorage {
     fun read(domain: String): String?
@@ -24,16 +22,12 @@ internal interface DeviceIDStorage {
  * Production [DeviceIDStorage] backed by app-private
  * [SharedPreferences].
  *
- * The id is non-secret but its stability matters: the backend
- * uses it to correlate requests from this install without a
- * cookie. Plaintext SharedPreferences is appropriate — the
- * per-app sandbox prevents cross-app reads and an attacker with
- * device access has stronger primitives than reading a device id.
+ * The id is non-secret but its stability matters: the backend correlates
+ * requests from this install by it. Plaintext is fine.
  *
- * Writes use [SharedPreferences.Editor.commit] so a
- * SharedPreferences rejection surfaces as
- * [TokenStoreError.StorageFailure]; silently dropping a write
- * here would let two callers diverge on the id.
+ * Writes use [SharedPreferences.Editor.commit] so a rejection surfaces as
+ * [TokenStoreError.StorageFailure]; a silently dropped write would let two
+ * callers diverge on the id.
  */
 internal class SharedPreferencesDeviceIDStorage(
     context: Context,

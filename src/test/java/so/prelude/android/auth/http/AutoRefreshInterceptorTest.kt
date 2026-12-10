@@ -48,13 +48,9 @@ class AutoRefreshInterceptorTest {
             .build()
 
     /**
-     * A [ResponseBody] whose underlying source increments [counter]
-     * when closed. We tap the source — not the body — because
-     * `ResponseBody.close()` is `final` in OkHttp; it routes to
-     * `source().closeQuietly()`, which is exactly what we observe
-     * here. Used to verify the interceptor releases the underlying
-     * connection back to OkHttp's pool rather than waiting for the
-     * body's finalizer.
+     * A [ResponseBody] whose source increments [counter] when closed. The
+     * source is tapped because `ResponseBody.close()` is `final` and routes
+     * to `source().closeQuietly()`.
      */
     private class CloseCountingBody(
         private val counter: AtomicInteger,
@@ -265,10 +261,7 @@ class AutoRefreshInterceptorTest {
     @Test
     fun on401_refreshCancelled_cancelsCaller() =
         runTest {
-            // Cooperative cancellation must propagate so structured
-            // concurrency stays intact. Swallowing CancellationException
-            // would leave the parent waiting on a child that's already
-            // gone — a classic deadlock shape.
+            // Cancellation must propagate, or the parent waits on a dead child.
             val interceptor =
                 AutoRefreshInterceptor(
                     getAccessToken = { "stale" },
@@ -326,10 +319,7 @@ class AutoRefreshInterceptorTest {
     @Test
     fun nonAuthFailure_status_passesThrough() =
         runTest {
-            // 4xx that isn't 401 (e.g. 403, 429) must NOT trigger the
-            // refresh path. Refreshing a still-valid token on a
-            // forbidden / rate-limited response would burn the
-            // single-use refresh token to no benefit.
+            // A non-401 4xx (403, 429) must NOT refresh: it would burn the single-use token.
             var refreshes = 0
             val interceptor =
                 AutoRefreshInterceptor(

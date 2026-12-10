@@ -46,14 +46,16 @@ internal class OkHttpSession(
             timeout: Duration,
         ): OkHttpClient {
             val javaTimeout = timeout.toJavaDuration()
-            return OkHttpClient
-                .Builder()
-                .cookieJar(cookieJar)
-                .connectTimeout(javaTimeout)
-                .readTimeout(javaTimeout)
-                .writeTimeout(javaTimeout)
-                .callTimeout(javaTimeout)
-                .build()
+            val builder =
+                OkHttpClient
+                    .Builder()
+                    .cookieJar(cookieJar)
+                    .connectTimeout(javaTimeout)
+                    .readTimeout(javaTimeout)
+                    .writeTimeout(javaTimeout)
+                    .callTimeout(javaTimeout)
+            PostQuantumTls.install(builder)
+            return builder.build()
         }
     }
 
@@ -67,9 +69,7 @@ internal class OkHttpSession(
                         call: Call,
                         response: Response,
                     ) {
-                        // If the coroutine has already been cancelled by the time
-                        // the response arrives, close the body to release the
-                        // connection back to OkHttp's pool.
+                        // Closes the body if the coroutine was already cancelled.
                         continuation.resume(response) { _ -> response.close() }
                     }
 

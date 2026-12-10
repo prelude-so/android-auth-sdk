@@ -74,34 +74,21 @@ internal class AutoRefreshInterceptor(
             try {
                 refreshSession()
             } catch (e: CancellationException) {
-                // Cooperative cancellation must propagate; otherwise structured
-                // concurrency breaks (parent coroutines hang waiting for an
-                // already-cancelled child). Closing the response keeps the
-                // OkHttp connection from being orphaned mid-cancel.
                 response.close()
                 throw e
             } catch (_: Exception) {
-                // Refresh failed — return the ORIGINAL 401 so upstream retry
-                // loops treat auth as non-transient. The retry below is
-                // deliberately outside this catch so its own errors propagate.
-                // `Exception`, not `Throwable`, so JVM `Error`s propagate; keep
-                // it below the `CancellationException` catch, which it would
-                // otherwise swallow.
+                // Return the ORIGINAL 401 so upstream retry loops treat auth
+                // as non-transient. Keep this below the `CancellationException`
+                // catch, which it would otherwise swallow.
                 return response
             }
 
-        // Refresh succeeded — close the 401 to release its connection back
-        // to OkHttp's pool before issuing the retry. Skipping this would
-        // hold a slot in the pool until GC ran the body's finalizer.
         response.close()
         return next(request.withBearer(newToken))
     }
 
     /**
-     * Replace any pre-existing `Authorization` header. We use
-     * `header()` rather than `addHeader()` so a caller-supplied
-     * placeholder (or a leftover from a prior interceptor in a
-     * misconfigured chain) is overwritten, not stacked.
+     * Replaces any existing `Authorization` header rather than stacking.
      */
     private fun Request.withBearer(token: String): Request = newBuilder().header(HttpHeader.AUTHORIZATION, "Bearer $token").build()
 }

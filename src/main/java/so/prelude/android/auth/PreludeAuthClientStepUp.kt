@@ -18,34 +18,15 @@ import so.prelude.android.auth.http.WIRE_JSON
 /*
  * Step-up surface for [PreludeAuthClient].
  *
- * Three public entry points:
+ * [requestStepUp] does NOT fire `POST /otp` on its own: the caller
+ * decides when delivery happens via [sendStepUpOTP], so a `review`
+ * flow gets no unsolicited code. The [PreludeStepUpChallenge] handle
+ * is a value the caller passes back in; the client holds no per-flow
+ * state.
  *
- *   - [requestStepUp]   — initiate a flow for a given scope.
- *     Returns the [PreludeStepUpChallenge] handle but does NOT fire
- *     `POST /otp` on its own — the caller decides when to trigger
- *     delivery. A server-side `review` flow won't get an
- *     unsolicited code, and callers driving a "resend code" button
- *     or a multi-screen UI keep full control over delivery timing.
- *   - [sendStepUpOTP]   — fire `POST /otp` for the in-flight
- *     challenge so the user receives an email/SMS code. Call this
- *     whenever the current step is an OTP-delivery step
- *     (`verify_email` / `verify_sms`).
- *   - [submitStepUpOTP] — submit a code; advance the challenge or
- *     complete it. Returns the next [PreludeStepUpChallenge] for
- *     multi-step flows, or `null` once the post-completion refresh
- *     has minted a scoped access token.
- *
- * Design notes:
- *
- *   - State is held by the caller, not the client. The
- *     [PreludeStepUpChallenge] handle is a value object the caller
- *     passes back in. A per-handle value type is trivially safe
- *     across concurrent flows where a shared cache would need
- *     explicit lifecycle bookkeeping.
- *
- *   - On `bad_check_code` the original challenge handle stays
- *     usable up to the server's bucket limit. Any other failure
- *     means the challenge is dead — recover via [requestStepUp].
+ * On `bad_check_code` the original challenge handle stays usable up to
+ * the server's bucket limit. Any other failure means the challenge is
+ * dead — recover via [requestStepUp].
  */
 
 internal const val COMPLETED_STEP = "completed"
@@ -95,10 +76,6 @@ suspend fun PreludeAuthClient.requestStepUp(
         httpClient.sendJson(
             request = request,
             deserializer = StepUpRequestResponse.serializer(),
-            // `/stepup/request` is on the protected surface — the server
-            // verifies the bearer to know WHICH session is requesting the
-            // step-up. DPoP for proof-of-possession; auto-refresh so a
-            // 401 driven by an expired access token is recovered transparently.
             interceptors = listOf(autoRefreshInterceptor, dpopInterceptor),
         )
 
@@ -117,9 +94,7 @@ suspend fun PreludeAuthClient.requestStepUp(
 
     val challengeToken = body.challengeToken
     if (challengeToken.isNullOrEmpty()) {
-        // `continue` / `review` without a token is a server contract
-        // violation — surface as a structured error so a backend
-        // regression is actionable instead of opaque.
+        // `continue` / `review` without a token is a server contract violation.
         throw PreludeAuthError.MissingChallengeToken(
             "Missing challenge token from stepup/request response",
         )
@@ -167,10 +142,7 @@ suspend fun PreludeAuthClient.requestStepUp(
  */
 suspend fun PreludeAuthClient.sendStepUpOTP(challenge: PreludeStepUpChallenge) {
     if (challenge.token.isEmpty()) {
-        // Blocked challenges carry no token. Catching here means the
-        // SDK never fires `/otp` with an empty token — the server
-        // would 400, which would leak as a generic BadRequest and
-        // obscure the real cause.
+        // Blocked challenges carry no token; a server 400 would obscure the cause.
         throw PreludeAuthError.InvalidChallengeToken(
             "Cannot send OTP for a blocked step-up challenge",
         )
@@ -212,10 +184,7 @@ suspend fun PreludeAuthClient.submitStepUpOTP(
     code: String,
 ): PreludeStepUpChallenge? {
     if (challenge.token.isEmpty()) {
-        // Blocked challenges carry no token. Catching here means the
-        // SDK never fires `/otp/check` with an empty token — the
-        // server would 400, which would leak as a generic BadRequest
-        // and obscure the real cause.
+        // Blocked challenges carry no token; a server 400 would obscure the cause.
         throw PreludeAuthError.InvalidChallengeToken(
             "Cannot submit a blocked step-up challenge",
         )
@@ -238,10 +207,7 @@ suspend fun PreludeAuthClient.submitStepUpOTP(
             .method("POST", payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-    // `/otp/check` authenticates via the challenge token in the body
-    // (no bearer); challenge-scoped DPoP binds the proof to the
-    // challenge's `jti`. No auto-refresh — there's nothing to
-    // refresh on this hop.
+    // No bearer, so no auto-refresh; DPoP is bound to the challenge's `jti`.
     val (body, http) =
         httpClient.sendJson(
             request = request,
@@ -303,23 +269,14 @@ suspend fun PreludeAuthClient.submitStepUpOTP(
  * carries the just-issued challenge token.
  *
  * The drain inside [Inflight.replace] is load-bearing: a vanilla
- * refresh racing in the inflight slot would mint an UNSCOPED
- * access token, and we'd silently lose the granted scope. The
- * cache invalidation runs *inside* the installed task so the
- * vanilla refresh's post-settlement cache write — observed by
- * the drain's `await` — is clobbered before any sibling
- * [refresh] can fast-path the unscoped value through the
- * cache.get short-circuit.
- *
- * Surfaces logout-during-completion as
- * [PreludeAuthError.Unauthorized] via [doRefresh]'s epoch guard.
+ * refresh in the slot would mint an UNSCOPED access token and lose the
+ * granted scope.
  */
 internal suspend fun PreludeAuthClient.refreshAfterStepUp(challengeToken: String): PreludeUser =
     inflightRefresh.replace {
         // Invalidate INSIDE the installed task: from outside, the cache write
-        // a racing vanilla refresh lands during [Inflight.replace]'s drain
-        // would leak an UNSCOPED token to a sibling [refresh]'s cache
-        // fast-path until our network call writes back.
+        // of a racing vanilla refresh would leak an UNSCOPED token to a
+        // sibling [refresh]'s cache fast-path.
         invalidateCache()
         doRefresh(stepUpToken = challengeToken)
     }
@@ -327,15 +284,12 @@ internal suspend fun PreludeAuthClient.refreshAfterStepUp(challengeToken: String
 /**
  * Decode a challenge JWT into a [PreludeStepUpChallenge].
  *
- * The SDK does not verify the token signature — the server already
- * did when it issued it. We only unpack the custom claims
- * (`challenge_id`, `current_step`) the standard [JwtDecoder] doesn't
- * model, plus `exp` for the local expiry guard.
+ * The signature is not verified (the server issued the token); only
+ * the custom claims (`challenge_id`, `current_step`) and `exp` are
+ * unpacked.
  *
  * Throws [PreludeAuthError.InvalidChallengeToken] for a missing /
- * malformed `challenge_id` — the rest of the flow keys off it, so
- * surfacing a structured failure here makes a server regression
- * actionable.
+ * malformed `challenge_id`.
  */
 internal fun PreludeAuthClient.decodeChallenge(
     token: String,

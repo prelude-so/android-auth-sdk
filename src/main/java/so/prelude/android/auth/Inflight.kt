@@ -16,16 +16,12 @@ import kotlinx.coroutines.withContext
  * "single-flight" pattern.
  *
  * Concurrent callers of [runOrJoin] share one [Deferred]; the
- * in-flight slot is cleared inside the task's `finally` so by the time
- * any waiter resumes from `task.await()` the slot is already null. A
- * subsequent caller therefore never re-awaits a settled task, which
- * matters most on the failure path: re-awaiting would propagate the
- * same stale error to every concurrent caller.
+ * in-flight slot is cleared inside the task's `finally`, so a later
+ * caller never re-awaits a settled task (which would propagate a stale
+ * error).
  *
- * Refresh tokens are single-use, so two concurrent 401 retries that
- * each spent the refresh token would trigger a server-side revocation
- * cascade. The dedup ensures one round-trip per logical refresh,
- * regardless of how many callers race.
+ * Refresh tokens are single-use, so two concurrent refreshes would
+ * trigger a server-side revocation cascade.
  *
  * @param scope owns the unstructured task. Decoupling from the
  *   triggering caller's coroutine means a cancelled caller doesn't
@@ -68,16 +64,11 @@ internal class Inflight<T>(
     /**
      * Await the in-flight task if one exists, otherwise return
      * immediately. Never starts a new task and swallows any failure
-     * the in-flight task surfaces — callers use this purely to
-     * rendezvous on the side-effects of a task that's already
-     * running, not to learn its outcome.
+     * of the in-flight one.
      *
      * Used by `logout()` to wait for an in-flight refresh before
-     * snapshotting the refresh token: if `/refresh` is mid-rotation,
-     * the snapshot must read the post-rotation value or `/revoke`
-     * will sign itself with a token the server has already retired.
-     * A failed in-flight refresh is irrelevant — `logout()` proceeds
-     * with whatever the stores hold.
+     * snapshotting the refresh token, which must be the post-rotation
+     * value or `/revoke` signs with a retired token.
      */
     suspend fun joinIfRunning() {
         val task = mutex.withLock { current }
@@ -85,14 +76,9 @@ internal class Inflight<T>(
             try {
                 task.await()
             } catch (e: CancellationException) {
-                // Cooperative cancellation must propagate so structured
-                // concurrency holds. Swallowing here would let a
-                // cancelled caller carry on past `joinIfRunning` and
-                // silently strand its parent.
                 throw e
             } catch (_: Throwable) {
-                // Drained for side-effects only; callers don't care
-                // whether the in-flight task succeeded or failed.
+                // Drained for side-effects only.
             }
         }
     }
@@ -100,22 +86,15 @@ internal class Inflight<T>(
     /**
      * Drain any in-flight task, then install [block] as the new
      * in-flight task and return its result. Concurrent callers of
-     * [runOrJoin] arriving while [block] runs join it instead of
-     * starting their own — the standard slot-sharing semantics.
+     * [runOrJoin] arriving while [block] runs join it.
      *
      * Used by the step-up post-completion refresh: a vanilla
-     * `refresh()` racing in the slot would mint an *unscoped*
-     * access token, so step-up can't piggyback on its dedup. We
-     * wait for the racing refresh to settle, then install our
-     * scoped refresh in the slot so any further [runOrJoin]
-     * callers (including a 401-driven [AutoRefreshInterceptor])
-     * piggyback on the scoped result.
+     * `refresh()` in the slot would mint an *unscoped* access token,
+     * so step-up waits for it to settle and installs its scoped
+     * refresh instead.
      *
-     * Loops until our installation wins — between observing the
-     * slot empty and acquiring the lock to install, a sibling can
-     * race in and start a new task. The worst-case is N drains for
-     * N racing siblings, which in practice means at most one
-     * (concurrent refreshes already coalesce via [runOrJoin]).
+     * Loops until the installation wins: a sibling can start a new
+     * task between observing the slot empty and taking the lock.
      */
     suspend fun replace(block: suspend () -> T): T {
         while (true) {
@@ -124,19 +103,12 @@ internal class Inflight<T>(
                 try {
                     existing.await()
                 } catch (e: CancellationException) {
-                    // Cooperative cancellation must propagate so structured
-                    // concurrency holds: swallowing it would let a cancelled
-                    // caller carry on past `replace` and strand its parent.
                     throw e
                 } catch (_: Throwable) {
-                    // Drained for side-effects only — callers don't
-                    // care whether the racing task succeeded or failed.
+                    // Drained for side-effects only.
                 }
                 continue
             }
-            // Slot was observed empty; try to install atomically.
-            // If a racing caller filled it between the observe and
-            // the lock acquire, drop back into the drain loop.
             val installed =
                 mutex.withLock {
                     if (current == null) start(block) else null

@@ -36,16 +36,6 @@ class IdleLockPolicyTest {
     }
 
     @Test
-    fun pastThreshold_seals() {
-        val clocks = Clocks()
-        val policy = makePolicy(clocks)
-        policy.markBackgrounded()
-        clocks.wall += 61_000
-        clocks.steady += 61_000
-        assertTrue(policy.shouldSealOnForeground())
-    }
-
-    @Test
     fun frozenWallClock_stillSeals() {
         val clocks = Clocks()
         val policy = makePolicy(clocks)

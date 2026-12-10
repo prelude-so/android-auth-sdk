@@ -439,20 +439,13 @@ data class PreludeSessionView(
  * Pagination options for [so.prelude.android.auth.listSessions].
  *
  * Both fields are nullable so the caller can defer to the server's
- * defaults — the SDK doesn't enforce its own values so a server-side
- * default change lands automatically without a client release. (The
- * KDoc deliberately doesn't quote the current numbers; doing so would
- * defeat the rationale by going stale.)
+ * defaults.
  */
 data class PreludeListSessionsOptions(
     val limit: Int? = null,
     val offset: Int? = null,
 ) {
     init {
-        // Fail-fast: negative paging values are programmer errors.
-        // Catching them here surfaces the bug at the call site
-        // instead of letting the server reject the request (or worse,
-        // silently coerce it).
         require(limit == null || limit >= 0) { "limit must be >= 0, was $limit" }
         require(offset == null || offset >= 0) { "offset must be >= 0, was $offset" }
     }

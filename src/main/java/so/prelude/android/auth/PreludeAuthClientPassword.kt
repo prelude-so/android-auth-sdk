@@ -7,72 +7,38 @@ import so.prelude.android.auth.http.JSON_MEDIA_TYPE
 import so.prelude.android.auth.http.LoginWithPasswordRequestBody
 import so.prelude.android.auth.http.WIRE_JSON
 
-/*
- * Password login surface for [PreludeAuthClient].
- *
- * Single public entry point that delegates to the shared
- * [finalizeLogin] helper — no new internal machinery, just a different
- * first hop.
- *
- * Contract: only [finalizeLogin] (post-login) and `refresh()` (post-
- * rotation) write to the refresh-token store. Keeping the refresh-
- * token lifecycle (issued → rotated → revoked) reviewable in a single
- * place is worth the extra plumbing on every login surface.
- */
-
 /**
  * Log in with an email identifier and a password.
  *
- * Two-step credential exchange — same shape as OTP, different first
- * hop:
+ * Two-step credential exchange, as with OTP:
  *
- *   1. `POST /login/email/password` (unauthenticated, no DPoP) returns
- *      a short-lived single-use `challenge_token`.
- *   2. [finalizeLogin] exchanges the challenge on `/login/finalize`
- *      (DPoP-signed) for the access + refresh token.
+ *   1. `POST /login/email/password` (unauthenticated, no DPoP: no
+ *      session keypair exists yet) returns a short-lived single-use
+ *      `challenge_token`.
+ *   2. [finalizeLogin] exchanges it on `/login/finalize` (DPoP-signed),
+ *      binding the tokens to the device keypair.
  *
- * The first hop is intentionally unauthenticated: the device has no
- * keypair bound to a session yet, so requiring DPoP would create a
- * chicken-and-egg problem on every fresh install. The second hop
- * runs through [DPoPInterceptor] so the access + refresh token are
- * bound to the device's keypair from the moment they're minted.
+ * Dispatcher failures from a configured [PreludeSignalsDispatcher] are
+ * logged; the login proceeds without `dispatch_id`.
  *
- * When a [PreludeSignalsDispatcher] is configured, the helper dispatches
- * a fresh signals envelope and attaches the resulting `dispatch_id`
- * to the request body. Dispatcher failures are swallowed and logged;
- * the login proceeds without `dispatch_id` so anti-fraud coverage
- * degrades gracefully rather than blocking authentication.
+ * Distinguishes [PreludeAuthError.InvalidPassword] (failed the server's
+ * policy) from [PreludeAuthError.Unauthorized] (bad credentials), and
+ * surfaces [PreludeAuthError.MissingChallengeToken] when the server
+ * returns a 200 without the token. Other HTTP-layer errors propagate
+ * verbatim: [PreludeAuthError.BadRequest], [PreludeAuthError.RateLimited],
+ * [PreludeAuthError.Forbidden] (`auth_blocked`),
+ * [PreludeAuthError.InvalidChallengeToken] (from `/login/finalize`),
+ * [PreludeAuthError.Network] / [PreludeAuthError.Timeout], and
+ * [PreludeAuthError.Generic] for unmapped server codes.
  *
- * Distinguishes [PreludeAuthError.InvalidPassword] (the password
- * failed the server's policy — fix is a stronger password) from
- * [PreludeAuthError.Unauthorized] (bad credentials — fix is a
- * different password) so callers can branch on the recovery path,
- * and surfaces [PreludeAuthError.MissingChallengeToken] when
- * `/login/email/password` returns a 200 without the expected token
- * (defensive — the server contract promises one). Any other error
- * the HTTP layer can return propagates verbatim — most commonly
- * [PreludeAuthError.BadRequest] for an invalid email shape,
- * [PreludeAuthError.RateLimited] when the login bucket is exhausted,
- * [PreludeAuthError.Forbidden] for `auth_blocked`, and
- * [PreludeAuthError.InvalidChallengeToken] from the `/login/finalize`
- * hop. Network failures surface as [PreludeAuthError.Network] /
- * [PreludeAuthError.Timeout]; unmapped server codes as
- * [PreludeAuthError.Generic].
+ * The SDK never persists the password. On the JVM the plaintext lives in
+ * several immutable [String] copies until garbage collection; the
+ * [RedactedString] wrapper only prevents accidental `toString` / log
+ * leakage.
  *
- * The SDK never persists the password. It is unwrapped from
- * [RedactedString] only to be encoded into the request body, but
- * note that on the JVM that plaintext lives, in practice, in
- * several immutable [String] copies (the unwrapped value, the
- * encoded JSON, and inside the OkHttp request body) until garbage
- * collection — there's no reliable wipe. The wrapper protects
- * against accidental [toString] / `Log.d` leakage; it does not
- * make the plaintext unobservable on a live heap.
- *
- * Logout-during-finalize races are handled by the
- * [PreludeAuthClient.sessionEpoch] guard inside [finalizeLogin]:
- * a concurrent [logout] that bumps the counter mid-call surfaces as
- * [PreludeAuthError.Unauthorized] instead of resurrecting the session
- * the caller just revoked.
+ * A concurrent [logout] mid-call surfaces as
+ * [PreludeAuthError.Unauthorized] (the [PreludeAuthClient.sessionEpoch]
+ * guard in [finalizeLogin]).
  */
 suspend fun PreludeAuthClient.loginWithPassword(options: LoginWithPasswordOptions): PreludeUser {
     val dispatchId = dispatchSignalsIfConfigured()
@@ -84,9 +50,7 @@ suspend fun PreludeAuthClient.loginWithPassword(options: LoginWithPasswordOption
             dispatchId = dispatchId,
         )
 
-    // Encoded and attached inline so `body` stays the only named local
-    // holding the plaintext. JVM strings can't be wiped, so this only
-    // minimizes the named references a contributor could accidentally log.
+    // Encoded inline so `body` stays the only named local holding the plaintext.
     val request =
         buildSessionRequest("login/email/password")
             .method("POST", WIRE_JSON.encodeToString(body).toRequestBody(JSON_MEDIA_TYPE))
@@ -96,17 +60,13 @@ suspend fun PreludeAuthClient.loginWithPassword(options: LoginWithPasswordOption
         httpClient.sendJson(
             request = request,
             deserializer = ChallengeTokenResponse.serializer(),
-            // Unauthenticated endpoint: the DPoP interceptor would mint a
-            // proof the server doesn't expect, leaking the device's `jkt` into
-            // the anti-fraud audit log against an unauthenticated identity.
+            // A DPoP proof here would leak the device's `jkt` into the anti-fraud
+            // audit log against an unauthenticated identity.
             interceptors = emptyList(),
         )
 
     val challengeToken = response.challengeToken
     if (challengeToken.isNullOrEmpty()) {
-        // Server contract promises a `challenge_token` on a 200
-        // response; surfacing a structured error makes a backend
-        // regression actionable instead of opaque.
         throw PreludeAuthError.MissingChallengeToken(
             "Missing challenge token from password login response",
         )

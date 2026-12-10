@@ -106,10 +106,8 @@ class SubmitStepUpOTPCompletionTest {
     @Test
     fun submitStepUpOTP_advancesToOTPStep_returnsNextChallenge_withoutAutoFiringDelivery() =
         runBlocking {
-            // Multi-step OTP: `verify_email` → `verify_sms`. The SDK no
-            // longer auto-fires `/otp` for the next step — the caller
-            // drives delivery via `sendStepUpOTP`. /otp intentionally
-            // NOT installed so a regression to auto-firing fails loudly.
+            // Multi-step OTP: `verify_email` → `verify_sms`. /otp is intentionally
+            // NOT installed: the caller drives delivery via `sendStepUpOTP`.
             val fixture = Fixture.make()
             fixture.prePopulateStepUp()
             fixture.http.installAll(

@@ -9,33 +9,21 @@ import java.time.format.DateTimeParseException
 /*
  * List + revoke surfaces for [PreludeAuthClient].
  *
- * Both routes are protected — DPoP-bound and bearer-authenticated —
- * so the request runs through `[autoRefreshInterceptor, dpopInterceptor]`
- * (auto-refresh outermost so a 401 driven by an expired access token
- * is recovered transparently; DPoP innermost so the proof signs the
- * final outgoing headers, including the refreshed bearer). Same
- * composition as `requestStepUp` / `changePassword` and the rest of
- * the protected surface.
+ * Both routes are protected, so the request runs through
+ * `[autoRefreshInterceptor, dpopInterceptor]` (auto-refresh outermost;
+ * DPoP innermost so the proof signs the refreshed bearer).
  *
- * Local-state cleanup after a successful revoke mirrors the JS
- * sibling: a target that includes the calling session ([PreludeRevokeTarget.All],
+ * A target that includes the calling session ([PreludeRevokeTarget.All],
  * [PreludeRevokeTarget.Mine], or [PreludeRevokeTarget.Session] whose
  * id matches the cached `sid`) wipes the per-domain stores and bumps
- * the session epoch, so a refresh racing the wipe surfaces as
- * [PreludeAuthError.Unauthorized] instead of resurrecting the
- * session the caller just revoked. The wipe runs *after* the server
- * round-trip — unlike `logout`, where pre-wiping is a security
- * property — because revoke is an explicit user action and a
- * transport failure should leave the caller able to retry without
- * having to log back in.
+ * the session epoch after the server round-trip. Unlike `logout`, the
+ * wipe is not first: revoke is an explicit user action and a transport
+ * failure should leave the caller able to retry.
  *
  * Concurrent callers serialise on [PreludeAuthClient.revokeMutex]
- * rather than dedup-coalesce: targets vary, so two callers with
- * different intents must not share one round-trip's outcome. The
- * mutex prevents the wasted-double-request and double-wipe cases;
- * the second of two same-target callers may legitimately observe
- * `Unauthorized` once the first has already revoked the calling
- * session, which is the truthful answer and a UI concern to debounce.
+ * rather than coalesce, since targets vary. The second of two
+ * same-target callers may see `Unauthorized` once the first has
+ * revoked the calling session.
  */
 
 // MARK: - List
@@ -46,24 +34,18 @@ import java.time.format.DateTimeParseException
  * `GET /v1/session/me/list?limit=&offset=` — both query params are
  * omitted when [PreludeListSessionsOptions.limit] /
  * [PreludeListSessionsOptions.offset] are `null`, so the server picks
- * its own defaults. Deferring to the server here means a default
- * change lands without a client release.
+ * its own defaults.
  *
  * Throws the standard transport hierarchy
  * ([PreludeAuthError.Network], [PreludeAuthError.Timeout]),
  * [PreludeAuthError.Unauthorized] when the session is expired and
  * the auto-refresh interceptor cannot recover it, and
  * [PreludeAuthError.Generic] (`code = "decoding_failed"`) when a
- * timestamp in the response can't be parsed as ISO 8601 — see
- * [SessionViewResponse.toPublic] for why we fail the whole page
- * rather than dropping the bad entry.
+ * timestamp in the response can't be parsed as ISO 8601.
  */
 suspend fun PreludeAuthClient.listSessions(
     options: PreludeListSessionsOptions = PreludeListSessionsOptions(),
 ): PreludeListSessionsResponse {
-    // `addQueryParameter` percent-encodes per RFC 3986, so callers
-    // can't accidentally inject query-string structure via numeric
-    // overflow text or future non-numeric option types.
     val url =
         sessionUrl("me/list")
             .apply {
@@ -103,20 +85,9 @@ suspend fun PreludeAuthClient.listSessions(
  * [PreludeRevokeTarget.Session] whose id matches the cached `sid`)
  * the SDK drains any in-flight refresh, clears the per-domain stores
  * (DPoP key + nonce, refresh token, access-token cache) and bumps
- * [PreludeAuthClient.sessionEpoch] — so a refresh racing the wipe
- * surfaces as [PreludeAuthError.Unauthorized] instead of
- * resurrecting a session the caller just revoked. Order is
- * **drain → wipe → bump**, matching `logout`'s invariants for the
- * same reason: a refresh that started before the wipe captures the
- * pre-bump epoch and bails on its post-network check; one that
- * starts after the wipe reads empty stores and is rejected by the
- * server.
- *
- * Unlike `logout`, the wipe runs *after* the server round-trip
- * succeeds. Revoke is an explicit user action — a transport failure
- * should leave the caller able to retry without re-logging in. (For
- * `logout` the security argument runs the other way: wipe first so a
- * failed `/revoke` still leaves the device locally logged out.)
+ * [PreludeAuthClient.sessionEpoch], so a racing refresh surfaces as
+ * [PreludeAuthError.Unauthorized] instead of resurrecting the
+ * session. Order is **drain → wipe → bump**, as in `logout`.
  *
  * Throws the standard transport / auth hierarchy
  * ([PreludeAuthError.Network], [PreludeAuthError.Timeout],
@@ -150,15 +121,9 @@ suspend fun PreludeAuthClient.revokeSessions(target: PreludeRevokeTarget) =
         )
 
         if (revocationTouchesCurrentSession(target, priorSessionId)) {
-            // Drain any in-flight refresh so the wipe doesn't race a
-            // mid-rotation refresh writing tokens back into the stores
-            // we're about to empty. Same drain rationale as `logout` —
-            // see the file header in `PreludeAuthClient+Logout.kt`.
+            // Same drain rationale as `logout`.
             inflightRefresh.joinIfRunning()
-            // Capture (don't propagate) any wipe failure so the bump below
-            // ALWAYS runs: skipping it leaves a window where a concurrent
-            // refresh still matching the unbumped epoch writes rotated
-            // tokens back into the partially-emptied stores.
+            // Captured so the bump below ALWAYS runs.
             val wipeError: Throwable? =
                 try {
                     clearAllStores()
@@ -166,13 +131,8 @@ suspend fun PreludeAuthClient.revokeSessions(target: PreludeRevokeTarget) =
                 } catch (e: Throwable) {
                     e
                 }
-            // Bump AFTER the wipe: a refresh that snapshotted pre-wipe tokens
-            // holds the pre-bump epoch, so its post-network check bails before
-            // persisting rotated tokens into the stores we just emptied.
+            // Bump AFTER the wipe, as in `logout`.
             sessionEpoch.getAndIncrement()
-            // Re-throw so the caller sees the partial state and knows
-            // to retry. The bump is already in place by the time this
-            // unwinds.
             wipeError?.let { throw it }
         }
     }
@@ -202,16 +162,9 @@ private fun revocationTouchesCurrentSession(
 /**
  * Map a wire entry to its public type.
  *
- * Timestamps are parsed with [Instant.parse] (ISO 8601 UTC). A bad
- * timestamp throws [DateTimeParseException], which we re-wrap as a
- * structured [PreludeAuthError.Generic] in [listSessions] — the
- * caller never sees a JDK exception.
- *
- * We deliberately fail the whole page rather than skipping the bad
- * entry: a session whose timestamps don't parse is more likely a
- * server contract drift than a one-off corruption, and a partial
- * page would mask the regression behind a "looks fine, just shorter"
- * UI symptom.
+ * A bad timestamp fails the whole page rather than skipping the entry:
+ * it more likely means server contract drift, which a partial page
+ * would mask.
  */
 private fun SessionViewResponse.toPublic(): PreludeSessionView =
     PreludeSessionView(
@@ -227,12 +180,7 @@ private fun SessionViewResponse.toPublic(): PreludeSessionView =
 
 /**
  * ISO 8601 → [Instant], surfacing parse failures as the SDK's
- * structured decode error so the caller never sees a JDK
- * [DateTimeParseException].
- *
- * [field] is included in the message so a future server contract
- * drift (e.g. a non-ISO 8601 timestamp on a single field) is
- * actionable instead of opaque.
+ * structured decode error rather than a JDK [DateTimeParseException].
  */
 private fun parseInstant(
     value: String,

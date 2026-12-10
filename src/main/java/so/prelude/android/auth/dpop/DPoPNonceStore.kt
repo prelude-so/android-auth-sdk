@@ -8,21 +8,15 @@ private const val PREFS_FILE = "so.prelude.auth.dpop-nonce"
 /**
  * Per-domain DPoP nonce storage.
  *
- * Persisted, plaintext, in app-private [SharedPreferences]. The
- * nonce is a server-issued freshness token; without the DPoP
- * keypair (which lives in the AndroidKeystore) it has no value to
- * an attacker, and the Android per-app sandbox already prevents
- * cross-app reads.
+ * Persisted in plaintext in app-private [SharedPreferences]: the nonce is a
+ * freshness token that is useless without the DPoP keypair in the
+ * AndroidKeystore.
  *
- * Persistence is a cold-start optimisation: replaying the last
- * known nonce on the first request after process restart usually
- * lets the server skip its `use_dpop_nonce` 401 challenge. Lost
- * writes are harmless — the protocol recovers via the same
- * challenge/retry path.
+ * Persistence is a cold-start optimisation: replaying the last nonce after a
+ * restart usually lets the server skip its `use_dpop_nonce` 401 challenge. A
+ * lost write only costs the normal challenge/retry.
  *
- * No locking: [SharedPreferences] writes are per-key atomic, and
- * last-write-wins is the documented semantic. Read-modify-write is
- * never composed at this layer.
+ * No locking: [SharedPreferences] writes are per-key atomic and last-write-wins.
  */
 internal class DPoPNonceStore(
     context: Context,
@@ -33,15 +27,11 @@ internal class DPoPNonceStore(
     fun get(domain: String): String? = prefs.getString(domain, null)
 
     /**
-     * `apply()` rather than `commit()`: the in-memory map is
-     * updated synchronously, so subsequent [get] calls in the same
-     * process see the new value immediately. Disk durability is
-     * eventual, which is fine — a lost write just costs one extra
-     * 401 round-trip.
+     * `apply()` rather than `commit()`: the in-memory map updates
+     * synchronously, and a lost disk write only costs one extra 401 round-trip.
      *
-     * Empty-string [nonce] is normalised to a [delete] so the
-     * "no nonce yet" state has a single representation (absent
-     * entry).
+     * An empty [nonce] is normalised to a [delete]: "no nonce" has a single
+     * representation.
      */
     fun set(
         domain: String,

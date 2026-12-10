@@ -12,27 +12,13 @@ import so.prelude.android.auth.http.WIRE_JSON
 import so.prelude.android.auth.http.WireIdentifier
 
 /*
- * OTP login surface for [PreludeAuthClient].
+ * OTP login surface for [PreludeAuthClient]. All routes here are
+ * unauthenticated and carry no DPoP: no session key exists yet, and the
+ * device-to-token binding happens on `/login/finalize` ([finalizeLogin]).
  *
- * Three public entry points plus the internal [sendOTP] helper:
- *
- *   - [startOTPLogin]  — unauthenticated, no DPoP / no bearer; attaches
- *     a `dispatch_id` from [PreludeSignalsDispatcher] when configured.
- *   - [resendOTP]       — unauthenticated; asks the server to re-send
- *     the most recently issued OTP. No DPoP.
- *   - [checkOTP]       — unauthenticated. The OTP code in the body is
- *     the entire credential; no session key exists yet, so a DPoP
- *     proof has nothing legitimate to bind to. The device-to-token
- *     binding happens one step later,on `/login/finalize`, which
- *     [finalizeLogin] handles.
- *   - [sendOTP]        — internal; fires `POST /otp` for an in-flight
- *     challenge token. No DPoP.
- *
- * Contract: only [finalizeLogin] (post-login) and `refresh()` (post-
- * rotation) write to the refresh-token store. Other call sites that
- * happen to see `X-Refresh-Token` leave it alone — keeps the refresh-
- * token lifecycle (issued → rotated → revoked) reviewable in a single
- * place.
+ * Contract: only [finalizeLogin] and `refresh()` write to the
+ * refresh-token store; other call sites that see `X-Refresh-Token`
+ * leave it alone.
  */
 
 /**
@@ -93,23 +79,19 @@ suspend fun PreludeAuthClient.resendOTP() {
  *
  * Two-step credential exchange:
  *
- *   1. `POST /otp/check` — unauthenticated. The OTP code is the
- *      whole credential; no DPoP proof is attached because no
- *      session key exists yet to bind one to. Returns a short-lived
- *      single-use `challenge_token`.
- *   2. [finalizeLogin] exchanges the challenge on `/login/finalize`
- *      for the access + refresh token. That hop **is** DPoP-signed
- *      — it's where the issued tokens get bound to the device key.
+ *   1. `POST /otp/check` (no DPoP) returns a short-lived single-use
+ *      `challenge_token`.
+ *   2. [finalizeLogin] exchanges it on `/login/finalize`, which **is**
+ *      DPoP-signed and binds the issued tokens to the device key.
  *
  * Throws [PreludeAuthError.InvalidOTPCode] for a wrong / expired code,
  * [PreludeAuthError.MissingChallengeToken] when `/otp/check` returns
- * a 200 without the expected token (defensive — the server contract
- * promises one), and [PreludeAuthError.InvalidChallengeToken] when
- * the issued token is malformed.
+ * a 200 without the expected token, and
+ * [PreludeAuthError.InvalidChallengeToken] when the issued token is
+ * malformed.
  */
 suspend fun PreludeAuthClient.checkOTP(code: String): PreludeUser {
-    // Plain login: the cookie set by `/otp` resolves the flow, so no
-    // verification token is replayed.
+    // The cookie set by `/otp` resolves the flow; no verification token is replayed.
     return finalizeOTPCheck(code = code, verificationToken = null)
 }
 
@@ -143,9 +125,6 @@ internal suspend fun PreludeAuthClient.finalizeOTPCheck(
 
     val challengeToken = response.challengeToken
     if (challengeToken.isNullOrEmpty()) {
-        // The server contract promises a `challenge_token` on a 200
-        // /otp/check response; surfacing a structured error here makes
-        // a backend regression actionable instead of opaque.
         throw PreludeAuthError.MissingChallengeToken(
             "Missing challenge token from OTP check response",
         )

@@ -6,14 +6,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /*
- * Wire DTOs for the passkey (WebAuthn) surface.
- *
- * The server speaks the WebAuthn JSON wire format and the platform
- * Credential Manager consumes / produces that same JSON verbatim, so
- * the credential-creation / request options (`public_key`) and the
- * ceremony output (`attestation` / `assertion`) travel as raw
- * [JsonElement] — passing them through untouched avoids dropping any
- * WebAuthn field the SDK doesn't model.
+ * Wire DTOs for the passkey (WebAuthn) surface. The credential options
+ * (`public_key`) and the ceremony output (`attestation` / `assertion`) travel as
+ * raw [JsonElement] so no WebAuthn field the SDK doesn't model is dropped.
  */
 
 // MARK: - Register
