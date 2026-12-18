@@ -4,6 +4,27 @@ Notable changes to the Prelude Android Auth SDK (`so.prelude.android:auth-sdk`).
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-18
+
+### Added
+- Biometrics-only idle lock, opt-in:
+  `PreludeIdleLock.enableBiometrics(withoutPasscode = true)` arms a
+  strong biometric as the only way in, with no app passcode. A marker
+  in the no-backup directory keeps the lock on even when the
+  biometric key is gone. When a fingerprint is added or removed,
+  `unlockWithBiometrics()` throws `PreludeAuthError.LockedOut`: sign
+  the user out. A cancel or a biometric lockout throws
+  `PreludeAuthError.LockUnavailable` and can be retried.
+  `enableBiometrics()` with no argument still needs a passcode.
+- `PreludeIdleLock.isBiometricsOnly`.
+
+### Changed
+- `PreludeIdleLock.isEnabled` is `true` when a passcode is set or
+  biometrics-only mode is on.
+- While the lock is locked, `setPasscode`, `enableBiometrics` and
+  `disableBiometrics` throw `PreludeAuthError.SessionLocked`. Before,
+  they changed the credentials while locked.
+
 ## [0.10.2] - 2026-12-10
 
 ### Changed

@@ -12,12 +12,12 @@ object VersionInfo {
     /**
      * The minor version.
      */
-    const val MINOR = 10
+    const val MINOR = 11
 
     /**
      * The patch version.
      */
-    const val PATCH = 2
+    const val PATCH = 0
 
     /**
      * The version string.

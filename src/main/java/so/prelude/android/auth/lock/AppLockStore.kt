@@ -2,19 +2,12 @@ package so.prelude.android.auth.lock
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
-import androidx.biometric.BiometricPrompt
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import so.prelude.android.auth.PreludeAuthError
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -27,12 +20,10 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * App-lock credentials: a passcode and an optional biometric
- * shortcut. The passcode is never stored; it derives a key that
+ * shortcut, or biometrics alone ([BiometricShortcut]). The passcode is never stored; it derives a key that
  * wraps a random secret, wrapped again by a Keystore key, so a
  * successful double decrypt is the verification. Attempts are
  * counted here because a short passcode has no hardware rate limit.
@@ -50,7 +41,13 @@ internal class AppLockStore(
     private val passcodeKey = "passcode:$domain"
     private val attemptsKey = "attempts:$domain"
     private val passcodeAlias = "so.prelude.auth.lock.passcode.$domain"
-    private val biometricAlias = "so.prelude.auth.lock.biometric.$domain"
+    private val shortcut =
+        BiometricShortcut(
+            keys = KeystoreBiometricKeys(keyStore, "so.prelude.auth.lock.biometric.$domain"),
+            marker = NoBackupLockMarker(this.context, domain),
+            isAvailable = { isBiometricsAvailable },
+            hasPasscode = { hasPasscode },
+        )
 
     // MARK: - Passcode
 
@@ -61,7 +58,10 @@ internal class AppLockStore(
     val hasPasscode: Boolean
         get() = prefs.contains(passcodeKey) && keyStore.containsAlias(passcodeAlias)
 
-    /** Also drops the biometric shortcut, armed against the old one. */
+    /**
+     * Also drops the biometric shortcut, armed against the old one,
+     * and leaves biometrics-only mode.
+     */
     fun setPasscode(passcode: String) {
         if (passcode.length < 4) {
             throw PreludeAuthError.InvalidPasscode("A passcode needs at least 4 digits")
@@ -76,9 +76,10 @@ internal class AppLockStore(
             }
 
         // Fallible prep is done; only now replace the old credentials.
-        disableBiometrics()
-        if (!prefs.edit().putString(passcodeKey, blob).commit()) {
-            throw PreludeAuthError.LockUnavailable("Cannot store the passcode")
+        shortcut.replaceWithPasscode {
+            if (!prefs.edit().putString(passcodeKey, blob).commit()) {
+                throw PreludeAuthError.LockUnavailable("Cannot store the passcode")
+            }
         }
         resetAttempts()
     }
@@ -130,7 +131,7 @@ internal class AppLockStore(
     // MARK: - Biometric shortcut
 
     val isBiometricsEnabled: Boolean
-        get() = keyStore.containsAlias(biometricAlias)
+        get() = shortcut.isEnabled
 
     val isBiometricsAvailable: Boolean
         get() =
@@ -141,106 +142,59 @@ internal class AppLockStore(
                 false
             }
 
-    /** Requires a passcode, so there is always a way in. */
-    fun enableBiometrics() {
-        if (!hasPasscode) {
-            throw PreludeAuthError.LockUnavailable("Set a passcode before enabling biometrics")
-        }
-        if (!isBiometricsAvailable) {
-            throw PreludeAuthError.LockUnavailable("No enrolled biometrics, or androidx.biometric is missing")
-        }
-        disableBiometrics()
+    /** A passcode is set, or biometrics alone are armed. */
+    val isEnabled: Boolean
+        get() = flags().isEnabled
 
-        val spec =
-            KeyGenParameterSpec
-                .Builder(biometricAlias, KeyProperties.PURPOSE_ENCRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setUserAuthenticationRequired(true)
-                .setInvalidatedByBiometricEnrollment(true)
-                .apply {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        setUserAuthenticationValidityDurationSeconds(-1)
-                    }
-                }.build()
-        generateKey(spec)
+    /** Biometrics are the only way in: the marker is set and there is no passcode. */
+    val isBiometricsOnly: Boolean
+        get() = flags().isBiometricsOnly
+
+    /** Reads each credential once. */
+    fun flags(): LockFlags =
+        LockFlags(
+            hasPasscode = hasPasscode,
+            hasMarker = shortcut.hasMarker,
+            isBiometricsEnabled = shortcut.isEnabled,
+        )
+
+    /**
+     * Without a passcode this throws, so there is always a way in,
+     * unless [withoutPasscode] is set: biometrics then become the
+     * only way in, and a new fingerprint means signing in again.
+     * With a passcode set, [withoutPasscode] changes nothing.
+     */
+    fun enableBiometrics(withoutPasscode: Boolean = false) {
+        shortcut.enable(withoutPasscode)
     }
 
+    /** In biometrics-only mode this turns the lock off. */
     fun disableBiometrics() {
-        keyStore.deleteEntry(biometricAlias)
+        shortcut.disable()
     }
 
-    /** Shows the system sheet; a completed cipher is proof of presence. */
+    /**
+     * Shows the system sheet; a completed cipher is proof of presence.
+     * See [BiometricShortcut.verify] for what throws `LockedOut`.
+     */
     suspend fun verifyBiometrics(
         activity: FragmentActivity,
         title: String,
     ) {
-        if (!isBiometricsEnabled) {
-            throw PreludeAuthError.LockUnavailable("The biometric shortcut is not enabled")
-        }
-        val cipher =
-            try {
-                Cipher.getInstance(TRANSFORMATION).apply {
-                    init(Cipher.ENCRYPT_MODE, keyStore.getKey(biometricAlias, null) as SecretKey)
-                }
-            } catch (e: KeyPermanentlyInvalidatedException) {
-                disableBiometrics()
-                throw PreludeAuthError.LockUnavailable("Biometrics changed — enable the shortcut again")
-            } catch (e: GeneralSecurityException) {
-                throw PreludeAuthError.LockUnavailable("Cannot use the biometric key: ${e.message}")
-            }
-
-        val info =
-            BiometricPrompt.PromptInfo
-                .Builder()
-                .setTitle(title)
-                .setNegativeButtonText("Cancel")
-                .setAllowedAuthenticators(BIOMETRIC_STRONG)
-                .build()
-
-        withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { continuation ->
-                val prompt =
-                    BiometricPrompt(
-                        activity,
-                        ContextCompat.getMainExecutor(activity),
-                        object : BiometricPrompt.AuthenticationCallback() {
-                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                val cipher = result.cryptoObject?.cipher
-                                val ok = cipher != null && runCatching { cipher.doFinal(ByteArray(1)) }.isSuccess
-                                if (ok) {
-                                    continuation.resume(Unit)
-                                } else {
-                                    continuation.resumeWithException(
-                                        PreludeAuthError.LockUnavailable("Biometric check was not confirmed"),
-                                    )
-                                }
-                            }
-
-                            override fun onAuthenticationError(
-                                errorCode: Int,
-                                errString: CharSequence,
-                            ) {
-                                continuation.resumeWithException(PreludeAuthError.LockUnavailable(errString.toString()))
-                            }
-                        },
-                    )
-                prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
-                continuation.invokeOnCancellation { prompt.cancelAuthentication() }
-            }
+        shortcut.verify { cipher ->
+            SystemBiometricPrompter.authenticate(activity, title, cipher)
         }
         resetAttempts()
     }
 
     // MARK: - Wipe
 
+    /** The marker goes last, so a failure on the way leaves the lock on. */
     fun clear() {
-        clearPasscode()
-        disableBiometrics()
-        resetAttempts()
+        shortcut.wipe {
+            clearPasscode()
+            resetAttempts()
+        }
     }
 
     // MARK: - Attempts
@@ -276,16 +230,6 @@ internal class AppLockStore(
                 .build()
         return generateKey(spec)
     }
-
-    private fun generateKey(spec: KeyGenParameterSpec): SecretKey =
-        try {
-            KeyGenerator
-                .getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-                .apply { init(spec) }
-                .generateKey()
-        } catch (e: Exception) {
-            throw PreludeAuthError.LockUnavailable("Cannot create a lock key: ${e.message}")
-        }
 
     private fun deriveKey(
         passcode: String,
@@ -324,9 +268,30 @@ internal class AppLockStore(
     companion object {
         const val DEFAULT_MAX_ATTEMPTS = 5
         private const val PREFS_FILE = "so.prelude.auth.lock"
-        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_BYTES = 12
         private const val PBKDF2_ITERATIONS = 50_000
     }
 }
+
+/** The lock's state, from one read of each credential. */
+internal data class LockFlags(
+    val hasPasscode: Boolean,
+    val hasMarker: Boolean,
+    val isBiometricsEnabled: Boolean,
+) {
+    val isEnabled: Boolean get() = hasPasscode || hasMarker
+    val isBiometricsOnly: Boolean get() = !hasPasscode && hasMarker
+}
+
+internal const val ANDROID_KEYSTORE = "AndroidKeyStore"
+internal const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+internal fun generateKey(spec: KeyGenParameterSpec): SecretKey =
+    try {
+        KeyGenerator
+            .getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+            .apply { init(spec) }
+            .generateKey()
+    } catch (e: Exception) {
+        throw PreludeAuthError.LockUnavailable("Cannot create a lock key: ${e.message}")
+    }

@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.prelude.android.auth.PreludeAuthClient
+import so.prelude.android.auth.PreludeAuthError
+import so.prelude.android.auth.isSealed
 import so.prelude.android.auth.seal
 import so.prelude.android.auth.unseal
 
@@ -42,45 +44,94 @@ class PreludeIdleLock(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _isLocked = MutableStateFlow(false)
-    private val _isEnabled = MutableStateFlow(store.hasPasscode)
-    private val _isBiometricsEnabled = MutableStateFlow(store.isBiometricsEnabled)
+    private val initial = store.flags()
+    private val _isEnabled = MutableStateFlow(initial.isEnabled)
+    private val _isBiometricsEnabled = MutableStateFlow(initial.isBiometricsEnabled)
+    private val _isBiometricsOnly = MutableStateFlow(initial.isBiometricsOnly)
 
     val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
 
-    /** Whether a passcode is set; show set-up while `false`. */
+    /**
+     * Whether the lock is armed: a passcode is set, or biometrics
+     * alone ([enableBiometrics] with `withoutPasscode`). Show set-up
+     * while `false`.
+     */
     val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
 
     val isBiometricsEnabled: StateFlow<Boolean> = _isBiometricsEnabled.asStateFlow()
+
+    /**
+     * Biometrics are the only way in; show no passcode field. Stays
+     * `true` when a new fingerprint invalidates the key: the lock
+     * stays on and [unlockWithBiometrics] throws `LockedOut`.
+     */
+    val isBiometricsOnly: StateFlow<Boolean> = _isBiometricsOnly.asStateFlow()
 
     val isBiometricsAvailable: Boolean
         get() = store.isBiometricsAvailable
 
     // MARK: - Enrollment
 
-    /** Also drops the biometric shortcut, armed against the old one. */
+    /**
+     * Also drops the biometric shortcut, armed against the old one,
+     * and leaves biometrics-only mode. Throws `SessionLocked` while
+     * locked: a new credential set then would be a way past the lock.
+     */
     suspend fun setPasscode(passcode: String) {
-        withContext(Dispatchers.IO) { store.setPasscode(passcode) }
-        _isEnabled.value = true
-        _isBiometricsEnabled.value = false
+        requireUnlocked()
+        mutate { setPasscode(passcode) }
     }
 
-    /** Requires a passcode, so there is always a way in. */
-    suspend fun enableBiometrics() {
-        withContext(Dispatchers.IO) { store.enableBiometrics() }
-        _isBiometricsEnabled.value = true
+    /**
+     * Arms biometrics. Without a passcode this throws, so there is
+     * always a way in, unless [withoutPasscode] is `true`: biometrics
+     * then become the only way in. A new fingerprint then makes
+     * [unlockWithBiometrics] throw `LockedOut`, and the user must sign
+     * in again. With a passcode set, [withoutPasscode] changes
+     * nothing. Throws `SessionLocked` while locked.
+     */
+    suspend fun enableBiometrics(withoutPasscode: Boolean = false) {
+        requireUnlocked()
+        mutate { enableBiometrics(withoutPasscode) }
     }
 
+    /**
+     * In biometrics-only mode this turns the lock off. Throws
+     * `SessionLocked` while locked.
+     */
     suspend fun disableBiometrics() {
-        withContext(Dispatchers.IO) { store.disableBiometrics() }
-        _isBiometricsEnabled.value = false
+        requireUnlocked()
+        mutate { disableBiometrics() }
     }
 
-    /** Call on sign-out. */
+    /**
+     * Call on sign-out, after the session is gone: this forgets every
+     * credential but does not lift a seal.
+     */
     suspend fun disable() {
-        withContext(Dispatchers.IO) { store.clear() }
-        _isEnabled.value = false
-        _isBiometricsEnabled.value = false
+        mutate { clear() }
         _isLocked.value = false
+    }
+
+    private fun requireUnlocked() {
+        if (_isLocked.value || client.isSealed) {
+            throw PreludeAuthError.SessionLocked("Unlock the session before changing the lock")
+        }
+    }
+
+    /** Runs [change] on IO, then publishes what the store holds, even after a throw. */
+    private suspend fun mutate(change: AppLockStore.() -> Unit) {
+        try {
+            withContext(Dispatchers.IO) { store.change() }
+        } finally {
+            publish(withContext(Dispatchers.IO) { store.flags() })
+        }
+    }
+
+    private fun publish(flags: LockFlags) {
+        _isEnabled.value = flags.isEnabled
+        _isBiometricsEnabled.value = flags.isBiometricsEnabled
+        _isBiometricsOnly.value = flags.isBiometricsOnly
     }
 
     // MARK: - Observing
@@ -104,7 +155,7 @@ class PreludeIdleLock(
 
     // MARK: - Locking
 
-    /** Does nothing when signed out or with no passcode; there would be no way back in. */
+    /** Does nothing when signed out or with the lock off; there would be no way back in. */
     suspend fun lock() {
         if (!_isEnabled.value) return
         _isLocked.value = client.seal()
@@ -116,7 +167,12 @@ class PreludeIdleLock(
         lift()
     }
 
-    /** Throws when no shortcut is armed or the match fails. */
+    /**
+     * Throws `LockUnavailable` when no shortcut is armed, or on a
+     * cancel or a biometric lockout; the user can retry. In
+     * biometrics-only mode, throws `LockedOut` when the key is gone
+     * or invalidated by a new fingerprint: sign the user out.
+     */
     suspend fun unlockWithBiometrics(activity: FragmentActivity) {
         store.verifyBiometrics(activity, unlockTitle)
         lift()
